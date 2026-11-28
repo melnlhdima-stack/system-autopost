@@ -1,0 +1,12 @@
+.env
+.env.*
+__pycache__/
+*.pyc
+*.db
+*.sqlite3
+venv/
+.venv/
+uploads/
+tokens.json
+credentials.json
+*.log
