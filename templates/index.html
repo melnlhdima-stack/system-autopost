@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>System AutoPost</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:Arial,sans-serif;background:#f4f6fa;color:#182338}
+aside{width:250px;background:#102238;color:white;position:fixed;height:100vh;padding:25px;overflow:auto}
+.logo{font-size:23px;font-weight:bold;margin-bottom:40px}
+.logo span{color:#35d6b0}
+nav div{padding:15px 12px;margin:5px 0;border-radius:8px;color:#c6d3e3}
+nav .active{background:#23435d;color:white}
+main{margin-left:250px;padding:32px}
+h1{font-size:28px;margin-top:0}
+.muted{color:#718096;font-size:14px}
+.stats{display:grid;grid-template-columns:repeat(4,1fr);gap:18px;margin:28px 0}
+.card{background:white;padding:24px;border-radius:14px;border:1px solid #e2e8f0}
+.number{font-size:34px;font-weight:bold;margin-top:14px}
+.methods{display:grid;grid-template-columns:repeat(2,1fr);gap:18px}
+.methods h3{margin-top:0}
+.tag{display:inline-block;background:#edf2f7;color:#64748b;padding:7px 12px;border-radius:6px;font-size:12px}
+.status{background:#e5f8ef;color:#16804a;padding:12px 18px;border-radius:8px}
+.notice{margin-top:24px;padding:18px;background:#fff8e8;border-radius:10px;color:#795b18}
+@media(max-width:800px){
+aside{position:relative;width:100%;height:auto}
+main{margin-left:0;padding:18px}
+.stats,.methods{grid-template-columns:repeat(2,1fr)}
+}
+@media(max-width:480px){
+.stats,.methods{grid-template-columns:1fr}
+}
+</style>
+</head>
+<body>
+
+<aside>
+<div class="logo">SYSTEM <span>AutoPost</span></div>
+<nav>
+<div class="active">Головна</div>
+<div>Каталог товарів</div>
+<div>AI-імпорт зі скриншотів</div>
+<div>Постачальники</div>
+<div>OLX-акаунти</div>
+<div>Ціноутворення</div>
+<div>Публікації</div>
+<div>Синхронізація</div>
+<div>Журнал помилок</div>
+<div>Налаштування</div>
+</nav>
+</aside>
+
+<main>
+<h1>Панель управління</h1>
+<p class="muted">System AutoPost — автоматизація продажів</p>
+
+<div class="status">Сервер працює</div>
+
+<div class="stats">
+<div class="card">
+<div class="muted">Всього товарів</div>
+<div class="number">0</div>
+</div>
+<div class="card">
+<div class="muted">Опубліковано</div>
+<div class="number">0</div>
+</div>
+<div class="card">
+<div class="muted">Постачальники</div>
+<div class="number">0</div>
+</div>
+<div class="card">
+<div class="muted">OLX-акаунти</div>
+<div class="number">0</div>
+</div>
+</div>
+
+<h2>Додавання товарів</h2>
+
+<div class="methods">
+
+<div class="card">
+<h3>AI-імпорт зі скриншотів</h3>
+<p class="muted">Розпізнавання назв, цін та характеристик товарів за допомогою AI.</p>
+<span class="tag">У розробці</span>
+</div>
+
+<div class="card">
+<h3>XML / YML / API</h3>
+<p class="muted">Масовий імпорт товарів безпосередньо від постачальників.</p>
+<span class="tag">У розробці</span>
+</div>
+
+<div class="card">
+<h3>Імпорт за посиланням</h3>
+<p class="muted">Додавання товарів зі сторінок постачальників.</p>
+<span class="tag">У розробці</span>
+</div>
+
+<div class="card">
+<h3>Ручне додавання</h3>
+<p class="muted">Створення окремих товарів, завантаження фотографій та описів.</p>
+<span class="tag">У розробці</span>
+</div>
+
+</div>
+
+<h2>Інтеграція OLX</h2>
+<div class="card">
+{% if olx_configured %}
+<p>Облікові дані API задано. Авторизація ще не реалізована.</p>
+{% else %}
+<p>OLX API ще не підключено.</p>
+{% endif %}
+</div>
+
+<div class="notice">
+Тестова версія 1.0. Публікація оголошень поки вимкнена.
+</div>
+
+</main>
+</body>
+</html>
