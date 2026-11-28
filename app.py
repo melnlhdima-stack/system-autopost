@@ -1,12 +1,66 @@
 
 import os
 import hmac
+import psycopg2
+from contextlib import closing
 from flask import Flask, request, render_template, jsonify, Response
 
 app = Flask(__name__)
 
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
+DATABASE_URL = os.getenv("DATABASE_URL", "")
+
+
+def get_db():
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is not configured")
+
+    return psycopg2.connect(
+        DATABASE_URL,
+        sslmode="require",
+        connect_timeout=10
+    )
+
+
+def get_statistics():
+    stats = {
+        "products": None,
+        "published": None,
+        "suppliers": None,
+        "olx_accounts": None,
+        "database_connected": False
+    }
+
+    try:
+        with closing(get_db()) as conn:
+            with conn.cursor() as cur:
+
+                cur.execute("SELECT COUNT(*) FROM products")
+                stats["products"] = cur.fetchone()[0]
+
+                cur.execute("SELECT COUNT(*) FROM suppliers")
+                stats["suppliers"] = cur.fetchone()[0]
+
+                cur.execute("SELECT COUNT(*) FROM olx_accounts")
+                stats["olx_accounts"] = cur.fetchone()[0]
+
+                cur.execute("""
+                    SELECT COUNT(*)
+                    FROM publications
+                    WHERE status = 'published'
+                """)
+                stats["published"] = cur.fetchone()[0]
+
+                stats["database_connected"] = True
+
+    except Exception as error:
+        app.logger.error(
+            "Database query failed: %s",
+            type(error).__name__
+        )
+
+    return stats
 
 
 @app.before_request
@@ -55,9 +109,17 @@ def security_headers(response):
 
 @app.route("/")
 def index():
+    stats = get_statistics()
+
     return render_template(
         "index.html",
         app_name="System AutoPost",
+        stats=stats,
+        total_products=stats["products"],
+        published_products=stats["published"],
+        total_suppliers=stats["suppliers"],
+        total_olx_accounts=stats["olx_accounts"],
+        database_connected=stats["database_connected"],
         olx_configured=bool(
             os.getenv("OLX_CLIENT_ID")
             and os.getenv("OLX_CLIENT_SECRET")
@@ -73,6 +135,31 @@ def health():
     })
 
 
+@app.route("/api/database")
+def database_status():
+    try:
+        with closing(get_db()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT 1")
+                cur.fetchone()
+
+        return jsonify({
+            "status": "connected",
+            "database": "Supabase PostgreSQL"
+        })
+
+    except Exception as error:
+        app.logger.error(
+            "Database connection failed: %s",
+            type(error).__name__
+        )
+
+        return jsonify({
+            "status": "error",
+            "database": "not connected"
+        }), 503
+
+
 @app.route("/auth/olx/callback")
 def olx_callback():
     return (
@@ -86,9 +173,11 @@ def olx_callback():
 def api_status():
     return jsonify({
         "application": "System AutoPost",
-        "version": "1.1",
+        "version": "1.2",
         "server": "online",
         "protected": True,
+        "database_configured": bool(DATABASE_URL),
+        "statistics": get_statistics(),
         "olx_configured": bool(
             os.getenv("OLX_CLIENT_ID")
             and os.getenv("OLX_CLIENT_SECRET")
