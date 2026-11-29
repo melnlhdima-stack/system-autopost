@@ -5,7 +5,7 @@ Workflow **System AutoPost** запускає тести на GitHub Actions і�
 ## Одноразовий доступ
 
 1. Створіть окремі сервіси Render і проєкти Supabase для staging і production. Для staging підготуйте базову схему V1.7, тестовий запис або порожні таблиці. Workflow перевіряє наявність базової схеми та виконує лише AI-міграцію 002. Обидва сервіси мають використовувати репозиторій System AutoPost. Прив’яжіть staging до `feature/v1.8-ai-screenshot-import`, а production до `main`. Вимкніть Auto-Deploy для керованих сервісів, щоб деплой ішов тільки через цей workflow.
-2. У **GitHub → Settings → Environments** створіть `staging` та `production`. Увімкніть **Required reviewers** для обох середовищ. Обмежте production гілкою `main`, а staging довіреними гілками цього репозиторію. Якщо захист середовища недоступний, залиште його секрети порожніми.
+2. У **GitHub → Settings → Environments** створіть `staging` та `production`. Увімкніть **Required reviewers** для обох середовищ. У **Deployment branches and tags → Selected branches and tags** задайте `main` для production та `refs/pull/2/merge` для staging. Подія pull_request використовує цей службовий ref, а workflow додатково перевіряє репозиторій і гілку PR. Якщо захист середовища недоступний, залиште його секрети порожніми.
 3. На рівні репозиторію створіть змінні `PRODUCTION_RENDER_SERVICE_ID` і `PRODUCTION_SUPABASE_PROJECT_REF`. Вони потрібні, щоб staging відхиляв відомі production-цілі.
 4. Для кожного GitHub Environment додайте:
 
