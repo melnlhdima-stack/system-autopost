@@ -2,7 +2,7 @@ import os
 import hmac
 import socket
 import secrets
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from contextlib import closing
 from urllib.parse import urlsplit
 import psycopg2
@@ -19,6 +19,8 @@ DB_PORT = os.getenv('DB_PORT', '5432').strip()
 DB_NAME = os.getenv('DB_NAME', 'postgres').strip()
 DB_USER = os.getenv('DB_USER', '').strip()
 DB_PASSWORD = os.getenv('DB_PASSWORD', '')
+VERSION = '1.7'
+CATALOG_PAGE_SIZE = 50
 
 def get_db():
     if not all([DB_HOST, DB_USER, DB_PASSWORD, DB_NAME]):
@@ -51,7 +53,7 @@ def protect_application():
         return Response('Authorization required', status=401, headers={'WWW-Authenticate':'Basic realm="System AutoPost"'})
     if request.method == 'POST':
         token = session.get('csrf', '')
-        if not token or not hmac.compare_digest(token, request.form.get('csrf', '')):
+        if not token or not hmac.compare_digest(token.encode(), request.form.get('csrf', '').encode()):
             abort(403)
 
 @app.after_request
@@ -64,7 +66,7 @@ def security_headers(response):
 
 @app.route('/')
 def index():
-    return render_template('index.html', page='home', stats=get_statistics(), olx_configured=olx_configured())
+    return render_template('index.html', page='home', version=VERSION, stats=get_statistics(), olx_configured=olx_configured())
 
 @app.route('/suppliers', methods=['GET','POST'])
 def suppliers():
@@ -127,10 +129,10 @@ def database_status():
         with closing(get_db()) as conn, conn.cursor() as cur:
             cur.execute('SELECT 1')
             cur.fetchone()
-        return jsonify(status='connected', database='Supabase PostgreSQL', dns='ok', version='1.6')
+        return jsonify(status='connected', database='Supabase PostgreSQL', dns='ok', version=VERSION)
     except Exception as error:
         app.logger.error('Database connection failed: %s', type(error).__name__)
-        return jsonify(status='error', database='not connected', version='1.6'), 503
+        return jsonify(status='error', database='not connected', version=VERSION), 503
 
 @app.route('/auth/olx/callback')
 def olx_callback():
@@ -138,22 +140,268 @@ def olx_callback():
 
 @app.route('/api/status')
 def api_status():
-    return jsonify(application='System AutoPost', version='1.6', server='online', protected=True, database_configured=bool(DB_HOST and DB_USER and DB_PASSWORD), statistics=get_statistics(), olx_configured=olx_configured())
+    return jsonify(application='System AutoPost', version=VERSION, server='online', protected=True, database_configured=bool(DB_HOST and DB_USER and DB_PASSWORD), statistics=get_statistics(), olx_configured=olx_configured())
 
 
-@app.route('/products')
+def product_photo_url(value):
+    if not isinstance(value, str) or len(value) > 2048 or any(c.isspace() or ord(c) < 32 for c in value):
+        return False
+    try:
+        url = urlsplit(value)
+        return (
+            url.scheme in ('http', 'https') and bool(url.hostname)
+            and url.username is None and url.password is None
+        )
+    except ValueError:
+        return False
+
+
+app.jinja_env.filters['product_photo_url'] = product_photo_url
+
+
+@app.get('/products')
 def products():
+    session.setdefault('csrf', secrets.token_hex(32))
     q = request.args.get('q', '').strip()[:200]
-    page_no = max(1, min(100000, request.args.get('p', 1, type=int)))
-    rows, error = [], False
+    supplier = request.args.get('supplier', '')
+    category = request.args.get('category', '').strip()[:500]
+    availability = request.args.get('availability', '')
+    page_no = max(1, request.args.get('p', 1, type=int))
+    conditions, params = [], []
+    if q:
+        term = q.replace('!', '!!').replace('%', '!%').replace('_', '!_')
+        conditions.append("(p.title ILIKE %s ESCAPE '!' OR p.sku ILIKE %s ESCAPE '!')")
+        params.extend([f'%{term}%'] * 2)
+    if supplier == 'manual':
+        conditions.append('p.supplier_id IS NULL')
+    elif supplier.isascii() and supplier.isdecimal() and len(supplier) <= 19 and int(supplier) < 2**63:
+        conditions.append('p.supplier_id = %s')
+        params.append(int(supplier))
+    else:
+        supplier = ''
+    if category:
+        conditions.append('p.category = %s')
+        params.append(category)
+    if availability in ('yes', 'no'):
+        conditions.append('p.available IS TRUE' if availability == 'yes' else 'p.available IS NOT TRUE')
+    else:
+        availability = ''
+    where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
+    rows, suppliers, categories = [], [], []
+    total, pages, db_error = 0, 1, False
     try:
         with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute('SELECT p.*, s.name AS supplier_name FROM products p LEFT JOIN suppliers s ON s.id=p.supplier_id WHERE p.title ILIKE %s OR p.sku ILIKE %s ORDER BY p.id DESC LIMIT 51 OFFSET %s', ('%'+q+'%', '%'+q+'%', (page_no-1)*50))
+            cur.execute('SELECT id, name FROM suppliers ORDER BY name, id')
+            suppliers = cur.fetchall()
+            cur.execute("SELECT DISTINCT category FROM products WHERE category <> '' ORDER BY category")
+            categories = [row['category'] for row in cur.fetchall()]
+            cur.execute('SELECT COUNT(*) AS total FROM products p' + where, params)
+            total = cur.fetchone()['total']
+            pages = max(1, (total + CATALOG_PAGE_SIZE - 1) // CATALOG_PAGE_SIZE)
+            page_no = min(page_no, pages)
+            cur.execute(
+                'SELECT p.id, p.title, p.sku, p.category, p.supplier_id, p.purchase_price, '
+                'p.sale_price, p.currency, p.available, s.name AS supplier_name '
+                'FROM products p LEFT JOIN suppliers s ON s.id = p.supplier_id'
+                + where + ' ORDER BY p.id DESC LIMIT %s OFFSET %s',
+                params + [CATALOG_PAGE_SIZE, (page_no - 1) * CATALOG_PAGE_SIZE],
+            )
             rows = cur.fetchall()
-    except Exception:
-        error = True
+    except psycopg2.Error:
         app.logger.exception('Catalog query failed')
-    return render_template('index.html', page='products', products=rows[:50], q=q, page_no=page_no, more=len(rows)>50, db_error=error)
+        db_error = True
+    except RuntimeError:
+        app.logger.error('Catalog database is not configured')
+        db_error = True
+    return render_template(
+        'index.html', page='products', products=rows, suppliers=suppliers, categories=categories,
+        filters=dict(q=q, supplier=supplier, category=category, availability=availability),
+        page_no=page_no, pages=pages, total=total, db_error=db_error, csrf=session['csrf'],
+    )
+
+
+def catalog_price(raw):
+    try:
+        price = Decimal(raw.replace(',', '.'))
+        if price.is_finite() and 0 <= price <= Decimal('99999999.99'):
+            return price.quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+    except InvalidOperation:
+        pass
+    raise ValueError('Укажіть ціну від 0 до 99 999 999,99 грн.')
+
+
+def read_product(product_id):
+    with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(
+            'SELECT p.*, s.name AS supplier_name FROM products p '
+            'LEFT JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = %s',
+            (product_id,),
+        )
+        product = cur.fetchone()
+    if product is None:
+        abort(404)
+    return product
+
+
+def product_form_values():
+    fields = {
+        field: request.form.get(field, '').strip()
+        for field in ('title', 'sku', 'category', 'brand', 'description', 'purchase_price', 'sale_price', 'quantity', 'photo_urls')
+    }
+    fields['available'] = request.form.get('available') == 'on'
+    fields['images'] = [line.strip() for line in fields['photo_urls'].splitlines() if line.strip()]
+    return fields
+
+
+def validate_product(fields, photos_changed):
+    limits = dict(title=255, sku=100, category=255, brand=100, description=20000)
+    if not fields['title'] or any(len(fields[name]) > limit or '\x00' in fields[name] for name, limit in limits.items()):
+        raise ValueError('Заповніть назву та перевірте довжину текстових полів.')
+    images = fields['images']
+    if photos_changed and (len(images) > 20 or any(not product_photo_url(url) for url in images)):
+        raise ValueError('Укажіть до 20 коректних HTTP(S)-посилань, по одному на рядок.')
+    quantity = fields['quantity']
+    if not quantity.isascii() or not quantity.isdecimal() or len(quantity) > 10 or int(quantity) > 2147483647:
+        raise ValueError('Залишок має бути цілим числом від 0 до 2 147 483 647.')
+    return (
+        fields['title'], fields['sku'], fields['category'], fields['brand'], fields['description'],
+        catalog_price(fields['purchase_price']), catalog_price(fields['sale_price']),
+        int(quantity), fields['available'], Json(images) if photos_changed else None,
+    )
+
+
+@app.get('/products/<int:product_id>')
+def product_detail(product_id):
+    session.setdefault('csrf', secrets.token_hex(32))
+    try:
+        product = read_product(product_id)
+    except (psycopg2.Error, RuntimeError):
+        app.logger.exception('Product query failed')
+        abort(503, description='Не вдалося прочитати товар.')
+    return render_template('index.html', page='product_detail', product=product, csrf=session['csrf'])
+
+
+@app.route('/products/new', methods=['GET', 'POST'])
+@app.route('/products/<int:product_id>/edit', methods=['GET', 'POST'])
+def product_form(product_id=None):
+    session.setdefault('csrf', secrets.token_hex(32))
+    try:
+        product = read_product(product_id) if product_id is not None else None
+    except (psycopg2.Error, RuntimeError):
+        app.logger.exception('Product query failed')
+        abort(503, description='Не вдалося прочитати товар.')
+
+    images = product.get('images') if product else None
+    stored_urls = '\n'.join(url for url in images if isinstance(url, str)) if isinstance(images, list) else ''
+    if request.method == 'GET':
+        fields = dict(product or dict(purchase_price=0, sale_price=0, quantity=0))
+        fields['photo_urls'] = stored_urls
+        return render_template('index.html', page='product_form', product=product, fields=fields, csrf=session['csrf'])
+
+    fields = product_form_values()
+    try:
+        submitted_urls = fields['photo_urls'].replace('\r\n', '\n')
+        values = validate_product(fields, product is None or submitted_urls != stored_urls.strip())
+    except ValueError as error:
+        return render_template(
+            'index.html', page='product_form', product=product, fields=fields,
+            error=str(error), csrf=session['csrf'],
+        ), 400
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor() as cur:
+            if product is None:
+                cur.execute(
+                    'INSERT INTO products (supplier_id, external_id, title, sku, category, brand, '
+                    'description, purchase_price, sale_price, currency, quantity, available, images, attributes, source_url) '
+                    "VALUES (NULL, %s, %s, %s, %s, %s, %s, %s, %s, 'UAH', %s, %s, %s, %s, '') RETURNING id",
+                    ('manual-' + secrets.token_hex(12), *values, Json({})),
+                )
+                product_id = cur.fetchone()[0]
+            else:
+                cur.execute(
+                    'UPDATE products SET title=%s, sku=%s, category=%s, brand=%s, description=%s, '
+                    'purchase_price=%s, sale_price=%s, quantity=%s, available=%s, images=COALESCE(%s, images), updated_at=NOW() '
+                    'WHERE id=%s',
+                    (*values, product_id),
+                )
+                if cur.rowcount != 1:
+                    abort(404)
+    except (psycopg2.Error, RuntimeError):
+        app.logger.exception('Product save failed')
+        return render_template(
+            'index.html', page='product_form', product=product, fields=fields,
+            error='Не вдалося зберегти товар.', csrf=session['csrf'],
+        ), 503
+    flash('Товар збережено.', 'ok')
+    return redirect(url_for('product_detail', product_id=product_id))
+
+
+@app.post('/products/<int:product_id>/delete')
+def delete_product(product_id):
+    if request.form.get('confirm') != 'yes':
+        abort(400, description='Підтвердьте видалення товару.')
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor() as cur:
+            cur.execute('SELECT id FROM products WHERE id = %s FOR UPDATE', (product_id,))
+            if cur.fetchone() is None:
+                abort(404)
+            cur.execute('SELECT 1 FROM publications WHERE product_id = %s LIMIT 1', (product_id,))
+            if cur.fetchone() is not None:
+                flash('Товар має пов’язані публікації. Видалення скасовано.', 'error')
+                return redirect(url_for('product_detail', product_id=product_id))
+            cur.execute('DELETE FROM products WHERE id = %s', (product_id,))
+    except psycopg2.IntegrityError:
+        flash('Товар має пов’язані записи. Видалення скасовано.', 'error')
+        return redirect(url_for('product_detail', product_id=product_id))
+    except (psycopg2.Error, RuntimeError):
+        app.logger.exception('Product deletion failed')
+        flash('Не вдалося видалити товар.', 'error')
+        return redirect(url_for('product_detail', product_id=product_id))
+    flash('Товар видалено.', 'ok')
+    return redirect(url_for('products'))
+
+
+@app.post('/products/bulk-edit')
+def bulk_edit_products():
+    raw_ids = request.form.getlist('product_ids')
+    assignments, params = [], []
+    try:
+        if not 1 <= len(raw_ids) <= CATALOG_PAGE_SIZE or any(
+            not value.isascii() or not value.isdecimal() or len(value) > 19
+            or not 0 < int(value) < 2**63 for value in raw_ids
+        ):
+            raise ValueError('Оберіть від 1 до 50 товарів на сторінці.')
+        product_ids = sorted({int(value) for value in raw_ids})
+        for field, assignment in (('purchase_price', 'purchase_price = %s'), ('sale_price', 'sale_price = %s')):
+            if request.form.get(field, '').strip():
+                assignments.append(assignment)
+                params.append(catalog_price(request.form[field].strip()))
+        if request.form.get('change_description') == 'on':
+            description = request.form.get('description', '').strip()
+            if len(description) > 20000 or '\x00' in description:
+                raise ValueError('Опис має містити до 20 000 символів.')
+            assignments.append('description = %s')
+            params.append(description)
+        if not assignments:
+            raise ValueError('Укажіть нову ціну або позначте заміну опису.')
+        with closing(get_db()) as conn, conn, conn.cursor() as cur:
+            cur.execute('SELECT id FROM products WHERE id = ANY(%s) ORDER BY id FOR UPDATE', (product_ids,))
+            if len(cur.fetchall()) != len(product_ids):
+                raise ValueError('Список товарів змінився. Оновіть сторінку та повторіть вибір.')
+            cur.execute(
+                'UPDATE products SET ' + ', '.join(assignments) + ', updated_at = NOW() WHERE id = ANY(%s)',
+                (*params, product_ids),
+            )
+        flash(f'Оновлено товарів: {len(product_ids)}.', 'ok')
+    except ValueError as error:
+        flash(str(error), 'error')
+    except (psycopg2.Error, RuntimeError):
+        app.logger.exception('Bulk product update failed')
+        flash('Не вдалося оновити вибрані товари.', 'error')
+    return redirect(url_for('products', **{
+        key: request.form.get(key, '')[:500]
+        for key in ('q', 'supplier', 'category', 'availability', 'p')
+    }))
 
 
 def download_feed(url):
@@ -184,7 +432,6 @@ def download_feed(url):
 
 def parse_feed(data, supplier):
     from defusedxml import ElementTree as ET
-    from decimal import ROUND_HALF_UP
     root = ET.fromstring(data)
     for node in root.iter():
         node.tag = node.tag.rsplit('}',1)[-1]
