@@ -164,7 +164,7 @@ def products():
     session.setdefault('csrf', secrets.token_hex(32))
     q = request.args.get('q', '').strip()[:200]
     supplier = request.args.get('supplier', '')
-    category = request.args.get('category', '').strip()[:500]
+    category = request.args.get('category', '')
     availability = request.args.get('availability', '')
     page_no = max(1, request.args.get('p', 1, type=int))
     conditions, params = [], []
@@ -342,14 +342,27 @@ def delete_product(product_id):
         abort(400, description='Підтвердьте видалення товару.')
     try:
         with closing(get_db()) as conn, conn, conn.cursor() as cur:
-            cur.execute('SELECT id FROM products WHERE id = %s FOR UPDATE', (product_id,))
+            # Serialize the dependency check with DDL that can change delete behavior.
+            cur.execute("SET LOCAL lock_timeout = '3s'")
+            cur.execute('LOCK TABLE public.products IN ROW EXCLUSIVE MODE')
+            cur.execute(
+                "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint "
+                "WHERE contype = 'f' AND confrelid = 'public.products'::regclass "
+                "AND confdeltype NOT IN ('a', 'r')) OR EXISTS ("
+                "SELECT 1 FROM pg_catalog.pg_trigger WHERE tgrelid = 'public.products'::regclass "
+                "AND NOT tgisinternal AND tgenabled <> 'D' AND (tgtype & 8) <> 0)"
+            )
+            if cur.fetchone()[0]:
+                flash('Видалення заблоковано: у базі є каскадна дія або тригер видалення.', 'error')
+                return redirect(url_for('product_detail', product_id=product_id))
+            cur.execute('SELECT id FROM public.products WHERE id = %s FOR UPDATE', (product_id,))
             if cur.fetchone() is None:
                 abort(404)
-            cur.execute('SELECT 1 FROM publications WHERE product_id = %s LIMIT 1', (product_id,))
+            cur.execute('SELECT 1 FROM public.publications WHERE product_id = %s LIMIT 1', (product_id,))
             if cur.fetchone() is not None:
                 flash('Товар має пов’язані публікації. Видалення скасовано.', 'error')
                 return redirect(url_for('product_detail', product_id=product_id))
-            cur.execute('DELETE FROM products WHERE id = %s', (product_id,))
+            cur.execute('DELETE FROM public.products WHERE id = %s', (product_id,))
     except psycopg2.IntegrityError:
         flash('Товар має пов’язані записи. Видалення скасовано.', 'error')
         return redirect(url_for('product_detail', product_id=product_id))
@@ -399,7 +412,7 @@ def bulk_edit_products():
         app.logger.exception('Bulk product update failed')
         flash('Не вдалося оновити вибрані товари.', 'error')
     return redirect(url_for('products', **{
-        key: request.form.get(key, '')[:500]
+        key: request.form.get(key, '')
         for key in ('q', 'supplier', 'category', 'availability', 'p')
     }))
 
