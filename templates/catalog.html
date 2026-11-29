@@ -1,0 +1,177 @@
+{% for category, message in get_flashed_messages(with_categories=true) %}
+<div class="{{ 'status' if category == 'ok' else 'error' }}" role="status">{{ message }}</div>
+{% endfor %}
+
+{% if page == 'products' %}
+<div class="toolbar">
+    <h1>Каталог товарів</h1>
+    <a class="btn" href="{{ url_for('product_form') }}">Створити товар</a>
+</div>
+<form class="card catalog-filters" method="get" action="{{ url_for('products') }}">
+    <label>Пошук<input name="q" value="{{ filters.q }}" maxlength="200" placeholder="Назва або артикул"></label>
+    <label>Постачальник
+        <select name="supplier">
+            <option value="">Усі</option>
+            <option value="manual" {% if filters.supplier == 'manual' %}selected{% endif %}>Ручне додавання</option>
+            {% for supplier in suppliers %}
+            <option value="{{ supplier.id }}" {% if filters.supplier == supplier.id|string %}selected{% endif %}>{{ supplier.name }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label>Категорія
+        <select name="category">
+            <option value="">Усі</option>
+            {% if filters.category and filters.category not in categories %}
+            <option value="{{ filters.category }}" selected>{{ filters.category }}</option>
+            {% endif %}
+            {% for category in categories %}
+            <option value="{{ category }}" {% if filters.category == category %}selected{% endif %}>{{ category }}</option>
+            {% endfor %}
+        </select>
+    </label>
+    <label>Наявність
+        <select name="availability">
+            <option value="">Усі</option>
+            <option value="yes" {% if filters.availability == 'yes' %}selected{% endif %}>Є в наявності</option>
+            <option value="no" {% if filters.availability == 'no' %}selected{% endif %}>Немає в наявності</option>
+        </select>
+    </label>
+    <div class="form-actions"><button>Застосувати</button><a href="{{ url_for('products') }}">Скинути</a></div>
+</form>
+{% if db_error %}
+<div class="error" role="alert">Помилка читання каталогу.</div>
+{% elif products %}
+<p>Знайдено товарів: {{ total }}</p>
+<form method="post" action="{{ url_for('bulk_edit_products') }}" id="bulk-products">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% for key, value in filters.items() %}<input type="hidden" name="{{ key }}" value="{{ value }}">{% endfor %}
+    <input type="hidden" name="p" value="{{ page_no }}">
+    <div class="card scroll">
+        <table>
+            <thead><tr>
+                <th><input type="checkbox" id="select-page" aria-label="Вибрати всі товари на сторінці" hidden></th>
+                <th>Товар</th><th>Постачальник</th><th>Категорія</th><th>Закупівля</th><th>Продаж</th><th>Наявність</th><th>Дії</th>
+            </tr></thead>
+            <tbody>
+                {% for product in products %}
+                <tr>
+                    <td><input type="checkbox" name="product_ids" value="{{ product.id }}" aria-label="Вибрати {{ product.title }}"></td>
+                    <td><a href="{{ url_for('product_detail', product_id=product.id) }}">{{ product.title }}</a><br><span class="muted">{{ product.sku or '' }}</span></td>
+                    <td>{{ product.supplier_name or ('Ручне додавання' if product.supplier_id is none else '—') }}</td>
+                    <td>{{ product.category or '—' }}</td>
+                    <td>{{ product.purchase_price if product.purchase_price is not none else '—' }} {{ product.currency or '' }}</td>
+                    <td>{{ product.sale_price if product.sale_price is not none else '—' }} {{ product.currency or '' }}</td>
+                    <td>{{ 'Є' if product.available else 'Немає' }}</td>
+                    <td><a href="{{ url_for('product_form', product_id=product.id) }}">Редагувати</a></td>
+                </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+    <details class="card catalog-bulk">
+        <summary>Редагувати вибрані товари <span id="selected-count" aria-live="polite"></span></summary>
+        <p class="muted">Вибір діє на поточній сторінці. Заповніть лише ті ціни, які потрібно замінити.</p>
+        <div class="fields">
+            <label>Нова закупівельна ціна, грн<input name="purchase_price" type="number" min="0" max="99999999.99" step="0.01"></label>
+            <label>Нова ціна продажу, грн<input name="sale_price" type="number" min="0" max="99999999.99" step="0.01"></label>
+            <label class="check wide"><input type="checkbox" name="change_description"> Замінити опис (порожнє поле очистить опис)</label>
+            <label class="wide">Новий опис<textarea name="description" maxlength="20000"></textarea></label>
+        </div>
+        <p><button>Зберегти для вибраних</button></p>
+    </details>
+</form>
+<nav class="pagination" aria-label="Сторінки каталогу">
+    {% if page_no > 1 %}<a href="{{ url_for('products', p=page_no-1, **filters) }}">Попередня</a>{% endif %}
+    <span>Сторінка {{ page_no }} з {{ pages }}</span>
+    {% if page_no < pages %}<a href="{{ url_for('products', p=page_no+1, **filters) }}">Наступна</a>{% endif %}
+</nav>
+<script>
+    const selectPage = document.getElementById('select-page');
+    const productChecks = [...document.querySelectorAll('#bulk-products input[name="product_ids"]')];
+    const selectedCount = document.getElementById('selected-count');
+
+    function updateSelection() {
+        const count = productChecks.filter(checkbox => checkbox.checked).length;
+        selectPage.checked = count === productChecks.length;
+        selectPage.indeterminate = count > 0 && count < productChecks.length;
+        selectedCount.textContent = '(' + count + ')';
+    }
+
+    selectPage.hidden = false;
+    selectPage.addEventListener('change', () => {
+        productChecks.forEach(checkbox => { checkbox.checked = selectPage.checked; });
+        updateSelection();
+    });
+    productChecks.forEach(checkbox => checkbox.addEventListener('change', updateSelection));
+    updateSelection();
+</script>
+{% else %}
+<p>Товарів за цими умовами немає.</p>
+{% endif %}
+
+{% elif page == 'product_detail' %}
+<p><a href="{{ url_for('products') }}">До каталогу</a></p>
+<div class="toolbar">
+    <h1>{{ product.title }}</h1>
+    <a class="btn" href="{{ url_for('product_form', product_id=product.id) }}">Редагувати</a>
+</div>
+<section class="card">
+    <h2>Дані товару</h2>
+    <dl>
+        <dt>Артикул</dt><dd>{{ product.sku or '—' }}</dd>
+        <dt>Постачальник</dt><dd>{{ product.supplier_name or ('Ручне додавання' if product.supplier_id is none else '—') }}</dd>
+        <dt>Категорія</dt><dd>{{ product.category or '—' }}</dd>
+        <dt>Бренд</dt><dd>{{ product.brand or '—' }}</dd>
+        <dt>Закупівельна ціна</dt><dd>{{ product.purchase_price if product.purchase_price is not none else '—' }} {{ product.currency or '' }}</dd>
+        <dt>Ціна продажу</dt><dd>{{ product.sale_price if product.sale_price is not none else '—' }} {{ product.currency or '' }}</dd>
+        <dt>Залишок</dt><dd>{{ product.quantity if product.quantity is not none else '—' }}</dd>
+        <dt>Наявність</dt><dd>{{ 'Є в наявності' if product.available else 'Немає в наявності' }}</dd>
+    </dl>
+    <h2>Опис</h2>
+    <p class="product-description">{{ product.description or 'Опис відсутній.' }}</p>
+</section>
+<section class="card">
+    <h2>Фотографії</h2>
+    <div class="gallery">
+        {% for url in (product.images or []) if url|product_photo_url %}
+        <a href="{{ url }}" target="_blank" rel="noopener noreferrer">
+            <img src="{{ url }}" alt="Фото {{ loop.index }} — {{ product.title }}" loading="lazy" referrerpolicy="no-referrer">
+        </a>
+        {% else %}
+        <p>Фотографій немає.</p>
+        {% endfor %}
+    </div>
+</section>
+<details class="card">
+    <summary>Видалити товар</summary>
+    <form method="post" action="{{ url_for('delete_product', product_id=product.id) }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <p>Видалення незворотне. Товар із фіда може з’явитися знову після імпорту.</p>
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Підтверджую видалення товару</label>
+        <p><button class="danger">Видалити остаточно</button></p>
+    </form>
+</details>
+
+{% else %}
+<p><a href="{{ url_for('products') }}">До каталогу</a></p>
+<h1>{{ 'Редагування товару' if product else 'Новий товар' }}</h1>
+{% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+{% if product and product.supplier_id is not none %}<p class="notice">Під час наступного імпорту фід постачальника може перезаписати ці зміни.</p>{% endif %}
+<form class="card" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <div class="fields">
+        <label class="wide">Назва<input name="title" required maxlength="255" value="{{ fields.title or '' }}"></label>
+        <label>Артикул<input name="sku" maxlength="100" value="{{ fields.sku or '' }}"></label>
+        <label>Категорія<input name="category" maxlength="255" value="{{ fields.category or '' }}"></label>
+        <label>Бренд<input name="brand" maxlength="100" value="{{ fields.brand or '' }}"></label>
+        <label>Залишок<input name="quantity" type="number" required min="0" max="2147483647" value="{{ fields.quantity or 0 }}"></label>
+        <label>Закупівельна ціна, грн<input name="purchase_price" type="number" required min="0" max="99999999.99" step="0.01" value="{{ fields.purchase_price or 0 }}"></label>
+        <label>Ціна продажу, грн<input name="sale_price" type="number" required min="0" max="99999999.99" step="0.01" value="{{ fields.sale_price or 0 }}"></label>
+        <label class="check wide"><input name="available" type="checkbox" {% if fields.available %}checked{% endif %}> Є в наявності</label>
+        <label class="wide">Опис<textarea name="description" maxlength="20000">{{ fields.description or '' }}</textarea></label>
+        <label class="wide">Посилання на фотографії<textarea name="photo_urls" aria-describedby="photo-hint">{{ fields.photo_urls }}</textarea></label>
+        <div id="photo-hint" class="muted wide">До 20 HTTP(S)-посилань, по одному на рядок.</div>
+    </div>
+    <p class="form-actions"><button>Зберегти</button><a href="{{ url_for('product_detail', product_id=product.id) if product else url_for('products') }}">Скасувати</a></p>
+</form>
+{% endif %}
