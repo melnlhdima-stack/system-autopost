@@ -1,8 +1,7 @@
-
 import os
 import hmac
+import socket
 import psycopg2
-from psycopg2.extensions import parse_dsn
 from contextlib import closing
 from flask import Flask, request, render_template, jsonify, Response
 
@@ -10,59 +9,24 @@ app = Flask(__name__)
 
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
-DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
 
-
-def diagnose_database_error(error):
-    message = str(error).lower()
-
-    if not DATABASE_URL:
-        return "DATABASE_URL is missing"
-
-    if "password authentication failed" in message:
-        return "Incorrect database password"
-
-    if "tenant or user not found" in message:
-        return "Incorrect Supabase project reference or username"
-
-    if "could not translate host name" in message:
-        return "Incorrect database hostname or DNS failure"
-
-    if "timeout" in message or "timed out" in message:
-        return "Database connection timeout"
-
-    if "network is unreachable" in message:
-        return "Database network unreachable"
-
-    if "connection refused" in message:
-        return "Database connection refused"
-
-    if "invalid uri" in message or "invalid dsn" in message:
-        return "Invalid DATABASE_URL format"
-
-    if "ssl" in message or "certificate" in message:
-        return "SSL connection error"
-
-    if "does not exist" in message:
-        return "Database or required table does not exist"
-
-    if "permission denied" in message:
-        return "Database permission denied"
-
-    if "too many" in message or "max clients" in message:
-        return "Database connection limit reached"
-
-    return "Unclassified database error: " + type(error).__name__
+DB_HOST = os.getenv("DB_HOST", "").strip()
+DB_PORT = os.getenv("DB_PORT", "5432").strip()
+DB_NAME = os.getenv("DB_NAME", "postgres").strip()
+DB_USER = os.getenv("DB_USER", "").strip()
+DB_PASSWORD = os.getenv("DB_PASSWORD", "")
 
 
 def get_db():
-    if not DATABASE_URL:
-        raise RuntimeError("DATABASE_URL is not configured")
-
-    parse_dsn(DATABASE_URL)
+    if not all([DB_HOST, DB_USER, DB_PASSWORD, DB_NAME]):
+        raise RuntimeError("Database configuration is incomplete")
 
     return psycopg2.connect(
-        DATABASE_URL,
+        host=DB_HOST,
+        port=int(DB_PORT),
+        dbname=DB_NAME,
+        user=DB_USER,
+        password=DB_PASSWORD,
         sslmode="require",
         connect_timeout=10
     )
@@ -80,7 +44,6 @@ def get_statistics():
     try:
         with closing(get_db()) as conn:
             with conn.cursor() as cur:
-
                 cur.execute("SELECT COUNT(*) FROM products")
                 stats["products"] = cur.fetchone()[0]
 
@@ -102,7 +65,7 @@ def get_statistics():
     except Exception as error:
         app.logger.error(
             "Database query failed: %s",
-            diagnose_database_error(error)
+            type(error).__name__
         )
 
     return stats
@@ -182,6 +145,47 @@ def health():
 
 @app.route("/api/database")
 def database_status():
+    missing = [
+        key for key in [
+            "DB_HOST",
+            "DB_PORT",
+            "DB_NAME",
+            "DB_USER",
+            "DB_PASSWORD"
+        ]
+        if not os.getenv(key)
+    ]
+
+    if missing:
+        return jsonify({
+            "status": "error",
+            "reason": "Missing environment variables",
+            "missing": missing,
+            "version": "1.4"
+        }), 503
+
+    try:
+        socket.getaddrinfo(
+            DB_HOST,
+            int(DB_PORT),
+            type=socket.SOCK_STREAM
+        )
+
+    except socket.gaierror:
+        return jsonify({
+            "status": "error",
+            "reason": "DNS resolution failed",
+            "host": DB_HOST,
+            "version": "1.4"
+        }), 503
+
+    except ValueError:
+        return jsonify({
+            "status": "error",
+            "reason": "Invalid database port",
+            "version": "1.4"
+        }), 503
+
     try:
         with closing(get_db()) as conn:
             with conn.cursor() as cur:
@@ -191,11 +195,34 @@ def database_status():
         return jsonify({
             "status": "connected",
             "database": "Supabase PostgreSQL",
-            "version": "1.3"
+            "connection_method": "Session pooler",
+            "dns": "ok",
+            "version": "1.4"
         })
 
     except Exception as error:
-        reason = diagnose_database_error(error)
+        message = str(error).lower()
+
+        if "password authentication failed" in message:
+            reason = "Incorrect database password"
+
+        elif "tenant or user not found" in message:
+            reason = "Incorrect database username or pooler"
+
+        elif "timeout" in message or "timed out" in message:
+            reason = "Database connection timeout"
+
+        elif "connection refused" in message:
+            reason = "Database connection refused"
+
+        elif "network is unreachable" in message:
+            reason = "Database network unreachable"
+
+        elif "ssl" in message:
+            reason = "SSL connection error"
+
+        else:
+            reason = "Database connection failed"
 
         app.logger.error(
             "Database connection failed: %s",
@@ -205,9 +232,9 @@ def database_status():
         return jsonify({
             "status": "error",
             "database": "not connected",
-            "database_url_configured": bool(DATABASE_URL),
+            "dns": "ok",
             "reason": reason,
-            "version": "1.3"
+            "version": "1.4"
         }), 503
 
 
@@ -224,10 +251,12 @@ def olx_callback():
 def api_status():
     return jsonify({
         "application": "System AutoPost",
-        "version": "1.3",
+        "version": "1.4",
         "server": "online",
         "protected": True,
-        "database_configured": bool(DATABASE_URL),
+        "database_configured": bool(
+            DB_HOST and DB_USER and DB_PASSWORD
+        ),
         "statistics": get_statistics(),
         "olx_configured": bool(
             os.getenv("OLX_CLIENT_ID")
