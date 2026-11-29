@@ -46,6 +46,10 @@ under 1500 characters. Preserve model and article identifiers verbatim.
 class ImportErrorMessage(Exception):
     """A message safe to display in a Flask response."""
 
+    def __init__(self, message, usage=None):
+        super().__init__(message)
+        self.usage = usage
+
 
 class NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -91,7 +95,7 @@ def normalized_image(upload):
         raise ImportErrorMessage('Не вдалося прочитати зображення. Підтримуються JPEG, PNG і WebP.') from None
 
 
-def analyze_images(images):
+def analyze_images(images, model=None):
     key = os.getenv('OPENAI_API_KEY')
     if not key:
         raise ImportErrorMessage('AI-аналіз недоступний: на сервері не налаштовано OpenAI API.')
@@ -103,7 +107,7 @@ def analyze_images(images):
         'image_url': 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii'),
     } for image in images)
     payload = {
-        'model': os.getenv('OPENAI_MODEL', 'gpt-4.1-mini'), 'store': False,
+        'model': model or os.getenv('OPENAI_MODEL', 'gpt-4.1-mini'), 'store': False,
         'instructions': INSTRUCTIONS, 'input': [{'role': 'user', 'content': content}],
         'max_output_tokens': 2400,
         'text': {'format': {
@@ -112,9 +116,11 @@ def analyze_images(images):
                        'additionalProperties': False},
         }},
     }
+    usage = None
     try:
         response = request_json('POST', 'https://api.openai.com/v1/responses', key,
                                 json.dumps(payload).encode(), timeout=35)
+        usage = response.get('usage')
         if response.get('status') != 'completed':
             raise ValueError('Incomplete response')
         output = next(
@@ -129,11 +135,11 @@ def analyze_images(images):
             raise ImportErrorMessage('Ліміт OpenAI вичерпано або сервіс перевантажено. Спробуйте пізніше.') from None
         if error.code in (401, 403):
             raise ImportErrorMessage('OpenAI відхилив доступ. Перевірте ключ і дозволи моделі на сервері.') from None
-        raise ImportErrorMessage('OpenAI не зміг обробити запит. Спробуйте ще раз.') from None
+        raise ImportErrorMessage('OpenAI не зміг обробити запит. Перевірте доступність сервісу.') from None
     except (KeyError, TypeError, AttributeError, StopIteration, ValueError, OSError):
-        raise ImportErrorMessage('Не отримано повної відповіді OpenAI. Спробуйте ще раз або заповніть чернетку вручну.') from None
+        raise ImportErrorMessage('Не отримано повної відповіді OpenAI. Заповніть чернетку вручну або підтвердьте новий аналіз.', usage) from None
     if draft['ambiguous']:
-        raise ImportErrorMessage('На скриншотах кілька різних товарів. Додайте зображення одного товару.')
+        raise ImportErrorMessage('На скриншотах кілька різних товарів. Додайте зображення одного товару.', usage)
     fields = {}
     for name, limit in AI_FIELDS.items():
         raw = draft.get(name)
@@ -142,7 +148,7 @@ def analyze_images(images):
     if not re.fullmatch(r'[0-9]{1,8}(?:[.,][0-9]{1,2})?', price):
         fields['purchase_price'] = ''
     fields['available'] = {True: 'yes', False: 'no'}.get(draft['available'], '') if type(draft.get('available')) is bool else ''
-    return fields
+    return fields, usage
 
 
 def storage_settings():

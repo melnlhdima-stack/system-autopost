@@ -2,6 +2,8 @@
     const analysisForm = document.getElementById('screenshot-form');
     const draftForm = document.getElementById('ai-draft');
     const analyzeButton = document.getElementById('analyze-button');
+    const repeatButton = document.getElementById('repeat-analysis');
+    const usageStatus = document.getElementById('ai-usage');
     const saveButton = document.getElementById('save-draft');
     const analysisStatus = document.getElementById('analysis-status');
     const photoStatus = document.getElementById('photo-status');
@@ -11,6 +13,27 @@
     const photos = [];
     let analyzing = false;
     let saving = false;
+    let repeatFrom = null;
+
+    function allowRepeat(attempt) {
+        repeatFrom = attempt || null;
+        repeatButton.hidden = !repeatFrom;
+    }
+
+    async function refreshUsage() {
+        try {
+            const response = await fetch(usageStatus.dataset.url, { credentials: 'same-origin' });
+            if (!response.ok) throw new Error();
+            const usage = await response.json();
+            const cost = Number(usage.estimated_usd).toLocaleString('uk-UA', { maximumFractionDigits: 8 });
+            const unknown = usage.without_estimate ? ` Без оцінки: ${usage.without_estimate}.` : '';
+            usageStatus.textContent = `Сьогодні (UTC): ${usage.attempts} із ${usage.limit} викликів. Оцінка: ${cost} USD.${unknown}`;
+        } catch {
+            usageStatus.textContent = 'Облік AI тимчасово недоступний.';
+        }
+    }
+
+    refreshUsage();
 
     function status(element, message, kind = '') {
         element.textContent = message;
@@ -52,12 +75,14 @@
             actions.append(previewButtons({ label: 'Прибрати', disabled: reorder ? saving : analyzing }, () => {
                 URL.revokeObjectURL(entry.url);
                 files.splice(index, 1);
+                if (!reorder) allowRepeat(null);
                 render(files, elementId, reorder);
             }));
             card.append(actions);
             box.append(card);
         });
         analyzeButton.disabled = !screenshots.length || analyzing || saving;
+        repeatButton.disabled = analyzeButton.disabled;
     }
 
     function addFiles(uploads, files, limit, elementId, message, reorder) {
@@ -68,6 +93,7 @@
             status(message, `Доступно до ${limit} зображень JPEG, PNG або WebP по 3 МБ.`, 'error');
             return;
         }
+        if (!reorder) allowRepeat(null);
         files.push(...valid.map(file => ({ file, url: URL.createObjectURL(file) })));
         status(message, '');
         render(files, elementId, reorder);
@@ -111,7 +137,9 @@
             if (response.status === 401 || response.status === 403) {
                 throw new Error('Сеанс завершився або доступ відхилено. Оновіть сторінку після збереження потрібних даних.');
             }
-            throw new Error(result.error || 'Сервер не завершив запит. Спробуйте ще раз.');
+            const error = new Error(result.error || 'Сервер не завершив запит. Спробуйте ще раз.');
+            error.repeatFrom = result.repeat_from;
+            throw error;
         }
         return result;
     }
@@ -128,7 +156,13 @@
     analysisForm.addEventListener('submit', async event => {
         event.preventDefault();
         if (analyzing || saving || !screenshots.length) return;
-        if (!draftForm.hidden && !window.confirm('Повторний аналіз замінить розпізнані поля. Продовжити?')) return;
+        const force = event.submitter === repeatButton;
+        if (force && (!repeatFrom || !window.confirm(
+            'Новий запит може бути платним і замінить розпізнані поля. Підтвердити?'
+        ))) return;
+        if (!force && !draftForm.hidden && !window.confirm('Застосування результату замінить розпізнані поля. Продовжити?')) return;
+        const predecessor = repeatFrom;
+        allowRepeat(null);
         analyzing = true;
         saveButton.disabled = true;
         draftForm.querySelectorAll('input, select, textarea').forEach(field => { field.disabled = true; });
@@ -136,6 +170,10 @@
         status(analysisStatus, 'Аналізуємо скриншоти…');
         const data = new FormData(analysisForm);
         screenshots.forEach(entry => data.append('screenshots', entry.file));
+        if (force) {
+            data.append('repeat_from', predecessor);
+            data.append('confirm_repeat', 'yes');
+        }
         try {
             const result = await send(analysisForm, data);
             for (const [name, value] of Object.entries(result.draft)) {
@@ -147,12 +185,16 @@
             const matches = Array.from(supplier.options).filter(option => option.dataset.name?.trim().toLocaleLowerCase('uk') === text);
             supplier.value = text && matches.length === 1 ? matches[0].value : '';
             draftForm.elements.namedItem('confirm').checked = false;
-            status(analysisStatus, 'Аналіз завершено. Перевірте чернетку.', 'status');
+            allowRepeat(result.repeat_from);
+            status(analysisStatus, result.cached ? 'Завантажено попередній результат. Нового AI-виклику не було.'
+                : 'Аналіз завершено. Перевірте чернетку.', 'status');
             openDraft();
         } catch (error) {
+            allowRepeat(error.repeatFrom);
             status(analysisStatus, error.message || 'Не вдалося виконати аналіз.', 'error');
         } finally {
             analyzing = false;
+            refreshUsage();
             saveButton.disabled = false;
             draftForm.querySelectorAll('input, select, textarea').forEach(field => { field.disabled = false; });
             render(screenshots, 'screenshot-previews', false);

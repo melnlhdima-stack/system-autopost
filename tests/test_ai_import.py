@@ -7,6 +7,7 @@ from PIL import Image
 from werkzeug.datastructures import FileStorage
 
 import ai_import
+import ai_usage
 
 
 class ImageTests(unittest.TestCase):
@@ -39,7 +40,8 @@ class AnalyzeTests(unittest.TestCase):
                                     'material': None, 'purchase_price': '200 USD'}),
             }]}],
         }
-        x = ai_import.analyze_images([b'first', b'second'])
+        x, usage = ai_import.analyze_images([b'first', b'second'])
+        self.assertIsNone(usage)
         self.assertEqual(x['title'], 'Куртка')
         for unknown in ('available', 'material', 'purchase_price', 'supplier_name'):
             self.assertEqual(x[unknown], '')
@@ -63,6 +65,23 @@ class AnalyzeTests(unittest.TestCase):
     def test_storage_rejects_non_supabase_host(self):
         with self.assertRaises(ai_import.ImportErrorMessage):
             ai_import.storage_settings()
+
+
+
+class UsageSettingsTests(unittest.TestCase):
+    def test_screenshot_identity_ignores_order_and_duplicate_files(self):
+        one = ai_usage.screenshot_batch([b'first', b'second'])
+        self.assertEqual(one, ai_usage.screenshot_batch([b'second', b'first', b'first']))
+        self.assertNotEqual(one, ai_usage.screenshot_batch([b'first']))
+
+    @patch.dict('os.environ', {'AI_DAILY_LIMIT': '0'})
+    def test_zero_disables_new_calls(self):
+        self.assertEqual(ai_usage.daily_limit(), 0)
+
+    @patch.dict('os.environ', {'AI_DAILY_LIMIT': '-1'})
+    def test_negative_limit_is_rejected(self):
+        with self.assertRaises(ValueError):
+            ai_usage.daily_limit()
 
 
 if __name__ == '__main__':

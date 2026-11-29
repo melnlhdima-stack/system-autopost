@@ -8,6 +8,7 @@ from contextlib import closing
 from urllib.parse import urlsplit
 import psycopg2
 import ai_import
+import ai_usage
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -381,10 +382,69 @@ def ai_analyze():
         images = [ai_import.normalized_image(file) for file in files]
     except ai_import.ImportErrorMessage as error:
         return jsonify(error=str(error)), 400
+    repeat_from = request.form.get('repeat_from')
+    if repeat_from is not None and (
+        request.form.get('confirm_repeat') != 'yes' or not re.fullmatch(r'[1-9][0-9]{0,18}', repeat_from)
+    ):
+        return jsonify(error='Підтвердьте новий платний аналіз.'), 400
+
+    fingerprint, images = ai_usage.screenshot_batch(images)
+    model = os.getenv('OPENAI_MODEL', 'gpt-4.1-mini')
     try:
-        return jsonify(draft=ai_import.analyze_images(images))
+        limit = ai_usage.daily_limit()
+        rates = ai_usage.configured_rates(model)
+    except ValueError as error:
+        return jsonify(error=str(error)), 503
+    try:
+        with closing(get_db()) as conn:
+            reservation = ai_usage.reserve(conn, fingerprint, model, limit, repeat_from,
+                                           bool(os.getenv('OPENAI_API_KEY')))
+    except (psycopg2.Error, RuntimeError):
+        app.logger.warning('AI reservation unavailable')
+        return jsonify(error='Облік AI недоступний. Платний аналіз не запущено.'), 503
+
+    state = reservation['state']
+    if state == 'cached':
+        return jsonify(draft=reservation['draft'], cached=True, repeat_from=reservation['repeat_from'])
+    if state == 'repeat_required':
+        return jsonify(error='Попередній результат відсутній або застарів. Новий виклик потребує підтвердження.',
+                       repeat_from=reservation['repeat_from']), 409
+    errors = {
+        'pending': ('Ці скриншоти вже аналізуються. Дочекайтеся результату.', 409),
+        'stale': ('Стан запиту змінився. Отримайте актуальний результат кнопкою «Розпізнати товар».', 409),
+        'unconfigured': ('AI-аналіз недоступний: на сервері не налаштовано ключ OpenAI.', 503),
+        'quota': (f'Досягнуто денного ліміту ({limit}). Ліміт оновлюється опівночі за UTC.', 429),
+    }
+    if state in errors:
+        message, code = errors[state]
+        return jsonify(error=message), code
+
+    attempt_id = reservation['id']
+    draft, failure = None, None
+    try:
+        draft, usage = ai_import.analyze_images(images, model)
     except ai_import.ImportErrorMessage as error:
-        return jsonify(error=str(error)), 422
+        failure, usage = str(error), error.usage
+    try:
+        with closing(get_db()) as conn:
+            ai_usage.finish(conn, attempt_id, draft, usage, rates)
+    except (psycopg2.Error, RuntimeError):
+        app.logger.warning('AI result could not be recorded')
+        return jsonify(error='Результат не вдалося підтвердити. Автоматичного повтору не буде.'), 503
+    if failure:
+        return jsonify(error=failure, repeat_from=str(attempt_id)), 422
+    return jsonify(draft=draft, cached=False, repeat_from=str(attempt_id))
+
+
+@app.get('/ai-import/usage')
+def ai_daily_usage():
+    try:
+        limit = ai_usage.daily_limit()
+        with closing(get_db()) as conn:
+            summary = ai_usage.daily_summary(conn)
+    except (psycopg2.Error, RuntimeError, ValueError):
+        return jsonify(error='Облік AI тимчасово недоступний.'), 503
+    return jsonify(limit=limit, **summary)
 
 
 @app.post('/ai-import/save')
