@@ -132,6 +132,94 @@ def database_status():
         app.logger.error('Database connection failed: %s', type(error).__name__)
         return jsonify(status='error', database='not connected', version='1.6'), 503
 
+@app.get('/api/database/access')
+def database_access():
+    if os.getenv('ENABLE_DB_ACCESS_DIAGNOSTICS') != '1':
+        abort(404)
+
+    required = {
+        'products': ('SELECT', 'INSERT', 'UPDATE', 'DELETE'),
+        'suppliers': ('SELECT', 'INSERT', 'UPDATE'),
+        'publications': ('SELECT',),
+        'olx_accounts': ('SELECT',),
+    }
+    try:
+        with closing(get_db()) as conn, conn.cursor() as cur:
+            conn.set_session(readonly=True)
+            cur.execute("SET LOCAL statement_timeout = '5s'")
+            cur.execute("SET LOCAL lock_timeout = '2s'")
+            cur.execute("""
+                SELECT current_setting('transaction_read_only') = 'on',
+                       current_setting('row_security') = 'on',
+                       session_user = current_user,
+                       has_schema_privilege(current_user, 'public', 'USAGE'),
+                       (SELECT rolsuper OR rolbypassrls FROM pg_catalog.pg_roles
+                        WHERE rolname = current_user)
+            """)
+            read_only, row_security, same_role, schema_usage, bypass_rls = cur.fetchone()
+            tables = {}
+            for table, privileges in required.items():
+                cur.execute("""
+                    SELECT c.oid, to_regclass(%s) = c.oid, c.relrowsecurity,
+                           c.relforcerowsecurity, row_security_active(c.oid),
+                           pg_has_role(current_user, c.relowner, 'USAGE')
+                    FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'public' AND c.relname = %s
+                      AND c.relkind IN ('r', 'p')
+                """, (table, table))
+                row = cur.fetchone()
+                if row is None:
+                    tables[table] = {'exists': False}
+                    continue
+                oid, resolves, rls_enabled, rls_forced, rls_active, owner_rights = row
+                cur.execute("""
+                    SELECT ARRAY(
+                        SELECT p FROM unnest(%s::text[]) AS permission(p)
+                        WHERE NOT has_table_privilege(current_user, %s::oid, p)
+                    ), ARRAY(
+                        SELECT p FROM unnest(%s::text[]) AS permission(p)
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM pg_catalog.pg_policy
+                            WHERE polrelid = %s::oid AND polpermissive
+                              AND polcmd IN ('*', CASE p
+                                  WHEN 'SELECT' THEN 'r' WHEN 'INSERT' THEN 'a'
+                                  WHEN 'UPDATE' THEN 'w' WHEN 'DELETE' THEN 'd'
+                              END::"char")
+                              AND EXISTS (
+                                  SELECT 1 FROM unnest(polroles) AS policy_role(role_id)
+                                  WHERE CASE WHEN role_id = 0 THEN true
+                                             ELSE pg_has_role(current_user, role_id, 'USAGE')
+                                        END
+                              )
+                        )
+                    )
+                """, (list(privileges), oid, list(privileges), oid))
+                missing, without_policy = cur.fetchone()
+                tables[table] = {
+                    'exists': True,
+                    'resolves_to_public': bool(resolves),
+                    'missing_table_privileges': missing,
+                    'rls_enabled': rls_enabled,
+                    'rls_forced': rls_forced,
+                    'rls_active_for_connection': rls_active,
+                    'connection_has_owner_rights': owner_rights,
+                    'operations_without_permissive_policy': without_policy if rls_active else [],
+                }
+            conn.rollback()
+        return jsonify(
+            transaction_read_only=read_only,
+            row_security_setting_on=row_security,
+            login_equals_effective_role=same_role,
+            connection_role_has_rls_bypass=bypass_rls,
+            public_schema_usage=schema_usage,
+            tables=tables,
+        )
+    except Exception as error:
+        app.logger.warning('Database access diagnostics failed: %s', type(error).__name__)
+        return jsonify(status='diagnostic_unavailable'), 503
+
+
 @app.route('/auth/olx/callback')
 def olx_callback():
     return 'System AutoPost: OLX authorization is not configured yet.', 200
