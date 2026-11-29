@@ -2,6 +2,7 @@
 import os
 import hmac
 import psycopg2
+from psycopg2.extensions import parse_dsn
 from contextlib import closing
 from flask import Flask, request, render_template, jsonify, Response
 
@@ -9,12 +10,56 @@ app = Flask(__name__)
 
 ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "")
 ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "")
-DATABASE_URL = os.getenv("DATABASE_URL", "")
+DATABASE_URL = os.getenv("DATABASE_URL", "").strip()
+
+
+def diagnose_database_error(error):
+    message = str(error).lower()
+
+    if not DATABASE_URL:
+        return "DATABASE_URL is missing"
+
+    if "password authentication failed" in message:
+        return "Incorrect database password"
+
+    if "tenant or user not found" in message:
+        return "Incorrect Supabase project reference or username"
+
+    if "could not translate host name" in message:
+        return "Incorrect database hostname or DNS failure"
+
+    if "timeout" in message or "timed out" in message:
+        return "Database connection timeout"
+
+    if "network is unreachable" in message:
+        return "Database network unreachable"
+
+    if "connection refused" in message:
+        return "Database connection refused"
+
+    if "invalid uri" in message or "invalid dsn" in message:
+        return "Invalid DATABASE_URL format"
+
+    if "ssl" in message or "certificate" in message:
+        return "SSL connection error"
+
+    if "does not exist" in message:
+        return "Database or required table does not exist"
+
+    if "permission denied" in message:
+        return "Database permission denied"
+
+    if "too many" in message or "max clients" in message:
+        return "Database connection limit reached"
+
+    return "Unclassified database error: " + type(error).__name__
 
 
 def get_db():
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is not configured")
+
+    parse_dsn(DATABASE_URL)
 
     return psycopg2.connect(
         DATABASE_URL,
@@ -57,7 +102,7 @@ def get_statistics():
     except Exception as error:
         app.logger.error(
             "Database query failed: %s",
-            type(error).__name__
+            diagnose_database_error(error)
         )
 
     return stats
@@ -145,18 +190,24 @@ def database_status():
 
         return jsonify({
             "status": "connected",
-            "database": "Supabase PostgreSQL"
+            "database": "Supabase PostgreSQL",
+            "version": "1.3"
         })
 
     except Exception as error:
+        reason = diagnose_database_error(error)
+
         app.logger.error(
             "Database connection failed: %s",
-            type(error).__name__
+            reason
         )
 
         return jsonify({
             "status": "error",
-            "database": "not connected"
+            "database": "not connected",
+            "database_url_configured": bool(DATABASE_URL),
+            "reason": reason,
+            "version": "1.3"
         }), 503
 
 
@@ -173,7 +224,7 @@ def olx_callback():
 def api_status():
     return jsonify({
         "application": "System AutoPost",
-        "version": "1.2",
+        "version": "1.3",
         "server": "online",
         "protected": True,
         "database_configured": bool(DATABASE_URL),
