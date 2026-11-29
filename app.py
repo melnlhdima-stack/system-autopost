@@ -1,4 +1,5 @@
 import os
+import re
 import hmac
 import socket
 import secrets
@@ -6,6 +7,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from contextlib import closing
 from urllib.parse import urlsplit
 import psycopg2
+import ai_import
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -19,7 +21,7 @@ DB_PORT = os.getenv('DB_PORT', '5432').strip()
 DB_NAME = os.getenv('DB_NAME', 'postgres').strip()
 DB_USER = os.getenv('DB_USER', '').strip()
 DB_PASSWORD = os.getenv('DB_PASSWORD', '')
-VERSION = '1.7'
+VERSION = '1.8'
 CATALOG_PAGE_SIZE = 50
 
 def get_db():
@@ -52,6 +54,9 @@ def protect_application():
     if not (auth and auth.type == 'basic' and hmac.compare_digest((auth.username or '').encode(), ADMIN_USERNAME.encode()) and hmac.compare_digest((auth.password or '').encode(), ADMIN_PASSWORD.encode())):
         return Response('Authorization required', status=401, headers={'WWW-Authenticate':'Basic realm="System AutoPost"'})
     if request.method == 'POST':
+        if request.endpoint in ('ai_analyze', 'ai_save'):
+            request.max_content_length = ai_import.REQUEST_LIMIT
+            request.max_form_parts = 64
         token = session.get('csrf', '')
         if not token or not hmac.compare_digest(token.encode(), request.form.get('csrf', '').encode()):
             abort(403)
@@ -182,8 +187,9 @@ def products():
     if category:
         conditions.append('p.category = %s')
         params.append(category)
-    if availability in ('yes', 'no'):
-        conditions.append('p.available IS TRUE' if availability == 'yes' else 'p.available IS NOT TRUE')
+    availability_filter = {'yes': 'p.available IS TRUE', 'no': 'p.available IS FALSE', 'unknown': 'p.available IS NULL'}
+    if availability in availability_filter:
+        conditions.append(availability_filter[availability])
     else:
         availability = ''
     where = ' WHERE ' + ' AND '.join(conditions) if conditions else ''
@@ -243,12 +249,12 @@ def read_product(product_id):
     return product
 
 
-def product_form_values():
+def product_form_values(unknown_availability=False):
     fields = {
         field: request.form.get(field, '').strip()
         for field in ('title', 'sku', 'category', 'brand', 'description', 'purchase_price', 'sale_price', 'quantity', 'photo_urls')
     }
-    fields['available'] = request.form.get('available') == 'on'
+    fields['available'] = {'on': True, 'yes': True, 'no': False, '': None}.get(request.form.get('available', '' if unknown_availability else 'no'), False)
     fields['images'] = [line.strip() for line in fields['photo_urls'].splitlines() if line.strip()]
     return fields
 
@@ -261,12 +267,15 @@ def validate_product(fields, photos_changed):
     if photos_changed and (len(images) > 20 or any(not product_photo_url(url) for url in images)):
         raise ValueError('Укажіть до 20 коректних HTTP(S)-посилань, по одному на рядок.')
     quantity = fields['quantity']
-    if not quantity.isascii() or not quantity.isdecimal() or len(quantity) > 10 or int(quantity) > 2147483647:
+    if quantity and (
+        not quantity.isascii() or not quantity.isdecimal() or len(quantity) > 10 or int(quantity) > 2147483647
+    ):
         raise ValueError('Залишок має бути цілим числом від 0 до 2 147 483 647.')
     return (
         fields['title'], fields['sku'], fields['category'], fields['brand'], fields['description'],
-        catalog_price(fields['purchase_price']), catalog_price(fields['sale_price']),
-        int(quantity), fields['available'], Json(images) if photos_changed else None,
+        catalog_price(fields['purchase_price']) if fields['purchase_price'] else None,
+        catalog_price(fields['sale_price']) if fields['sale_price'] else None,
+        int(quantity) if quantity else None, fields['available'], Json(images) if photos_changed else None,
     )
 
 
@@ -278,7 +287,8 @@ def product_detail(product_id):
     except (psycopg2.Error, RuntimeError):
         app.logger.exception('Product query failed')
         abort(503, description='Не вдалося прочитати товар.')
-    return render_template('index.html', page='product_detail', product=product, csrf=session['csrf'])
+    return render_template('index.html', page='product_detail', product=product, csrf=session['csrf'],
+                           attribute_labels=ai_import.ATTRIBUTE_LABELS)
 
 
 @app.route('/products/new', methods=['GET', 'POST'])
@@ -334,6 +344,125 @@ def product_form(product_id=None):
         ), 503
     flash('Товар збережено.', 'ok')
     return redirect(url_for('product_detail', product_id=product_id))
+
+
+@app.errorhandler(413)
+def request_too_large(error):
+    if request.endpoint in ('ai_analyze', 'ai_save'):
+        return jsonify(error='Забагато файлів або перевищено ліміт запиту 19 МБ.'), 413
+    return error
+
+
+@app.get('/ai-import')
+def ai_draft():
+    session.setdefault('csrf', secrets.token_hex(32))
+    suppliers = []
+    supplier_error = False
+    try:
+        with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute('SELECT id::text AS id, name FROM suppliers ORDER BY name, id')
+            suppliers = cur.fetchall()
+    except (psycopg2.Error, RuntimeError):
+        supplier_error = True
+        app.logger.warning('Unable to list AI draft suppliers')
+    return render_template(
+        'index.html', page='ai_import', csrf=session['csrf'], draft_id=secrets.token_hex(16),
+        suppliers=suppliers, supplier_error=supplier_error, attribute_labels=ai_import.ATTRIBUTE_LABELS,
+        screenshot_limit=ai_import.SCREENSHOT_LIMIT, photo_limit=ai_import.PHOTO_LIMIT,
+    )
+
+
+@app.post('/ai-import/analyze')
+def ai_analyze():
+    files = request.files.getlist('screenshots')
+    if not 1 <= len(files) <= ai_import.SCREENSHOT_LIMIT:
+        return jsonify(error='Додайте від одного до чотирьох скриншотів одного товару.'), 400
+    try:
+        images = [ai_import.normalized_image(file) for file in files]
+    except ai_import.ImportErrorMessage as error:
+        return jsonify(error=str(error)), 400
+    try:
+        return jsonify(draft=ai_import.analyze_images(images))
+    except ai_import.ImportErrorMessage as error:
+        return jsonify(error=str(error)), 422
+
+
+@app.post('/ai-import/save')
+def ai_save():
+    draft_id = request.form.get('draft_id', '')
+    if request.form.get('confirm') != 'yes' or not re.fullmatch(r'[a-f0-9]{32}', draft_id):
+        return jsonify(error='Підтвердьте збереження цієї чернетки.'), 400
+
+    fields = product_form_values(unknown_availability=True)
+    attributes = {}
+    try:
+        values = validate_product(fields, False)
+        for name in (*ai_import.ATTRIBUTE_LABELS, 'source_title'):
+            value = request.form.get(name, '').strip()
+            if len(value) > ai_import.AI_FIELDS[name] or '\x00' in value:
+                raise ValueError('Перевірте довжину додаткових характеристик.')
+            if value:
+                attributes[name] = value
+        raw_supplier = request.form.get('supplier_id', '')
+        if raw_supplier and (
+            not raw_supplier.isascii() or not raw_supplier.isdecimal() or len(raw_supplier) > 19
+            or not 0 < int(raw_supplier) < 2**63
+        ):
+            raise ValueError('Виберіть постачальника зі списку.')
+        supplier_id = int(raw_supplier) if raw_supplier else None
+        files = request.files.getlist('photos')
+        if len(files) > ai_import.PHOTO_LIMIT:
+            raise ValueError('Можна додати до шести фотографій.')
+        photos = [ai_import.normalized_image(file) for file in files]
+        base, key = ai_import.storage_settings() if photos else (None, None)
+    except (ValueError, ai_import.ImportErrorMessage) as error:
+        return jsonify(error=str(error)), 400
+
+    paths, urls = [], []
+    external_id = 'ai-' + draft_id
+    committing = False
+    error_message = 'Не вдалося зберегти чернетку. Спробуйте ще раз.'
+    error_status = 503
+    try:
+        with closing(get_db()) as conn:
+            with conn.cursor() as cur:
+                cur.execute("SET LOCAL lock_timeout = '3s'")
+                cur.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', (external_id,))
+                cur.execute('SELECT id FROM public.products WHERE external_id = %s LIMIT 1', (external_id,))
+                existing = cur.fetchone()
+                if existing:
+                    return jsonify(url=url_for('product_detail', product_id=existing[0]))
+                if supplier_id is not None:
+                    cur.execute('SELECT id FROM public.suppliers WHERE id = %s FOR KEY SHARE', (supplier_id,))
+                    if cur.fetchone() is None:
+                        return jsonify(error='Постачальника вже немає. Виберіть іншого або залиште поле порожнім.'), 400
+                for photo in photos:
+                    path = f'{draft_id}/{secrets.token_hex(16)}.jpg'
+                    paths.append(path)
+                    urls.append(ai_import.store_image(base, key, path, photo))
+                cur.execute(
+                    'INSERT INTO public.products (supplier_id, external_id, title, sku, category, brand, '
+                    'description, purchase_price, sale_price, currency, quantity, available, images, attributes) '
+                    "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, 'UAH', %s, %s, %s, %s) RETURNING id",
+                    (supplier_id, external_id, *values[:-1], Json(urls), Json(attributes)),
+                )
+                product_id = cur.fetchone()[0]
+            committing = True
+            conn.commit()
+    except (psycopg2.Error, RuntimeError, OSError, ValueError) as error:
+        app.logger.warning('AI draft save failed: %s', type(error).__name__)
+        if committing:
+            error_message = 'Не вдалося підтвердити результат. Повторіть збереження цієї самої чернетки.'
+        elif paths:
+            try:
+                ai_import.discard_images(base, key, paths)
+            except (OSError, ValueError) as cleanup_error:
+                app.logger.warning('Unable to clean AI draft photos: %s', type(cleanup_error).__name__)
+            if isinstance(error, (OSError, ValueError)):
+                error_message = 'Не вдалося завантажити фото. Перевірте сховище або повторіть спробу.'
+        return jsonify(error=error_message), error_status
+    flash('Товар зі скриншотів збережено.', 'ok')
+    return jsonify(url=url_for('product_detail', product_id=product_id))
 
 
 @app.post('/products/<int:product_id>/delete')
