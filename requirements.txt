@@ -1,5 +1,4 @@
-Flask
-gunicorn
-requests
-python-dotenv
-psycopg2-binary
+Flask>=3.1,<4
+gunicorn>=23,<24
+psycopg2-binary>=2.9.10,<3
+defusedxml>=0.7.1,<1
