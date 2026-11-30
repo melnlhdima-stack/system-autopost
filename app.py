@@ -701,7 +701,7 @@ def sync_supplier(sid):
     return redirect(url_for('suppliers'))
 
 
-operations.register(app, get_db)
+operations.register(app, lambda: get_db())
 
 
 if __name__ == '__main__':
