@@ -40,7 +40,7 @@ def build_feed(products, portal_category_id=None):
         available = product['available'] is True and quantity != 0
         offer = SubElement(offers, 'offer', id=str(product['id']), available=str(available).lower())
         for tag, value in (
-            ('name', enrichment['seo_title'] if enrichment else product['title']),
+            ('name', enrichment.get('seo_title_ru', enrichment['seo_title']) if enrichment else product['title']),
             ('name_ua', enrichment['seo_title'] if enrichment else None),
             ('price', format(price, 'f')),
             ('currencyId', 'UAH'),
@@ -48,16 +48,20 @@ def build_feed(products, portal_category_id=None):
             ('portal_category_id', portal_category_id),
             ('vendorCode', product['sku']),
             ('vendor', enrichment['brand'] if enrichment else product['brand']),
-            ('keywords', enrichment['keywords'] if enrichment else None),
+            ('keywords', enrichment.get('keywords_ru', enrichment['keywords']) if enrichment else None),
             ('keywords_ua', enrichment['keywords'] if enrichment else None),
             ('description', product['description'] if not enrichment else None),
         ):
             if value:
                 SubElement(offer, tag).text = INVALID_XML.sub('', value)
         if enrichment:
-            for tag in ('description', 'description_ua'):
+            ukrainian = enrichment['description_html']
+            for tag, description in (
+                ('description', enrichment.get('description_html_ru', ukrainian)),
+                ('description_ua', ukrainian),
+            ):
                 SubElement(offer, tag).text = f'{marker}:{len(descriptions)}'
-            descriptions.append(enrichment['description_html'])
+                descriptions.append(description)
         if quantity is not None:
             SubElement(offer, 'quantity_in_stock').text = str(quantity if available else 0)
         images = product['images']
