@@ -34,6 +34,7 @@
             <option value="">Усі</option>
             <option value="yes" {% if filters.availability == 'yes' %}selected{% endif %}>Є в наявності</option>
             <option value="no" {% if filters.availability == 'no' %}selected{% endif %}>Немає в наявності</option>
+            <option value="unknown" {% if filters.availability == 'unknown' %}selected{% endif %}>Не зазначено</option>
         </select>
     </label>
     <div class="form-actions"><button>Застосувати</button><a href="{{ url_for('products') }}">Скинути</a></div>
@@ -61,7 +62,7 @@
                     <td>{{ product.category or '—' }}</td>
                     <td>{{ product.purchase_price if product.purchase_price is not none else '—' }} {{ product.currency or '' }}</td>
                     <td>{{ product.sale_price if product.sale_price is not none else '—' }} {{ product.currency or '' }}</td>
-                    <td>{{ 'Є' if product.available else 'Немає' }}</td>
+                    <td>{{ 'Не зазначено' if product.available is none else ('Є' if product.available else 'Немає') }}</td>
                     <td><a href="{{ url_for('product_form', product_id=product.id) }}">Редагувати</a></td>
                 </tr>
                 {% endfor %}
@@ -125,7 +126,13 @@
         <dt>Закупівельна ціна</dt><dd>{{ product.purchase_price if product.purchase_price is not none else '—' }} {{ product.currency or '' }}</dd>
         <dt>Ціна продажу</dt><dd>{{ product.sale_price if product.sale_price is not none else '—' }} {{ product.currency or '' }}</dd>
         <dt>Залишок</dt><dd>{{ product.quantity if product.quantity is not none else '—' }}</dd>
-        <dt>Наявність</dt><dd>{{ 'Є в наявності' if product.available else 'Немає в наявності' }}</dd>
+        <dt>Наявність</dt><dd>{{ 'Не зазначено' if product.available is none else ('Є в наявності' if product.available else 'Немає в наявності') }}</dd>
+        {% if product.external_id and product.external_id.startswith('ai-') and product.attributes is mapping %}
+        {% if product.attributes.get('source_title') %}<dt>Назва зі скриншота</dt><dd>{{ product.attributes.source_title }}</dd>{% endif %}
+        {% for name, label in attribute_labels.items() %}
+        {% if product.attributes.get(name) %}<dt>{{ label }}</dt><dd class="product-description">{{ product.attributes[name] }}</dd>{% endif %}
+        {% endfor %}
+        {% endif %}
     </dl>
     <h2>Опис</h2>
     <p class="product-description">{{ product.description or 'Опис відсутній.' }}</p>
@@ -164,10 +171,14 @@
         <label>Артикул<input name="sku" maxlength="100" value="{{ fields.sku or '' }}"></label>
         <label>Категорія<input name="category" maxlength="255" value="{{ fields.category or '' }}"></label>
         <label>Бренд<input name="brand" maxlength="100" value="{{ fields.brand or '' }}"></label>
-        <label>Залишок<input name="quantity" type="number" required min="0" max="2147483647" value="{{ fields.quantity or 0 }}"></label>
-        <label>Закупівельна ціна, грн<input name="purchase_price" type="number" required min="0" max="99999999.99" step="0.01" value="{{ fields.purchase_price or 0 }}"></label>
-        <label>Ціна продажу, грн<input name="sale_price" type="number" required min="0" max="99999999.99" step="0.01" value="{{ fields.sale_price or 0 }}"></label>
-        <label class="check wide"><input name="available" type="checkbox" {% if fields.available %}checked{% endif %}> Є в наявності</label>
+        <label>Залишок<input name="quantity" type="number" min="0" max="2147483647" value="{{ fields.quantity if fields.quantity is not none else '' }}"></label>
+        <label>Закупівельна ціна, грн<input name="purchase_price" type="number" min="0" max="99999999.99" step="0.01" value="{{ fields.purchase_price if fields.purchase_price is not none else '' }}"></label>
+        <label>Ціна продажу, грн<input name="sale_price" type="number" min="0" max="99999999.99" step="0.01" value="{{ fields.sale_price if fields.sale_price is not none else '' }}"></label>
+        <label>Наявність<select name="available">
+            <option value="" {% if fields.available is none %}selected{% endif %}>Не зазначено</option>
+            <option value="yes" {% if fields.available %}selected{% endif %}>Є</option>
+            <option value="no" {% if fields.available is sameas false or fields.available is undefined %}selected{% endif %}>Немає</option>
+        </select></label>
         <label class="wide">Опис<textarea name="description" maxlength="20000">{{ fields.description or '' }}</textarea></label>
         <label class="wide">Посилання на фотографії<textarea name="photo_urls" aria-describedby="photo-hint">{{ fields.photo_urls }}</textarea></label>
         <div id="photo-hint" class="muted wide">До 20 HTTP(S)-посилань, по одному на рядок.</div>
