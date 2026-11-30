@@ -34,6 +34,30 @@ class ReleaseTests(unittest.TestCase):
             self.assertNotIn(secret, str(result))
             self.assertNotIn(host, str(result))
 
+    @patch.object(release, 'apply_migrations')
+    @patch.object(release.psycopg2, 'connect')
+    def test_session_pooler_parses_documented_format(self, connect, apply):
+        ref = 'b' * 20
+        dsn = (f'postgresql://postgres.{ref}:synthetic%40p%23%2F%25'
+               '@AWS-0-EU-CENTRAL-1.POOLER.SUPABASE.COM.:5432/postgres?sslmode=require')
+        release.migrate(dsn, ref, True)
+        connect.assert_called_once_with(dsn, host='aws-0-eu-central-1.pooler.supabase.com',
+                                        sslmode='require', connect_timeout=10, gssencmode='disable')
+        apply.assert_called_once_with(connect.return_value, True)
+
+    @patch.object(release.psycopg2, 'connect')
+    def test_wrong_missing_and_spoofed_pooler_refs_fail_closed(self, connect):
+        ref, other = 'b' * 20, 'c' * 20
+        for host, user, reason in (
+            ('aws-0-us-east-1.pooler.supabase.com', f'postgres.{other}', 'does not match'),
+            ('aws-0-us-east-1.pooler.supabase.com', 'postgres', 'must end with'),
+            ('aws-0-us-east-1.pooler.supabase.com.evil.example', f'postgres.{ref}', 'Unrecognized'),
+            (f'db.{other}.supabase.co', 'postgres', 'does not match'),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(release.ReleaseCheckError, reason):
+                release.migrate(f'postgresql://{user}:synthetic@{host}:5432/postgres', ref, True)
+        connect.assert_not_called()
+
     @patch.object(release.psycopg2, 'connect')
     def test_rejects_transaction_pooler_before_connection(self, connect):
         ref = 'b' * 20

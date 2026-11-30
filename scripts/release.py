@@ -124,25 +124,36 @@ def connection_error(error, host, port, route, tls):
     return ReleaseCheckError(f'Supabase connection ({route}, port {port}, sslmode={tls}): {reason}')
 
 
+def database_route(params, project_ref):
+    require(not params.get('hostaddr') and not params.get('service'), 'Unexpected database routing parameters')
+    host = params.get('host', '').lower().removesuffix('.')
+    direct = re.fullmatch(r'db\.([a-z0-9]{20})\.supabase\.co', host)
+    if direct:
+        require(direct[1] == project_ref, 'Direct database host project ref does not match SUPABASE_PROJECT_REF')
+        return host, 'direct'
+    if re.fullmatch(r'[a-z0-9-]+\.pooler\.supabase\.com', host):
+        role, separator, tenant = params.get('user', '').rpartition('.')
+        require(role and separator and re.fullmatch(r'[a-z0-9]{20}', tenant),
+                'Session pooler username must end with .PROJECT_REF (for example postgres.PROJECT_REF)')
+        require(tenant == project_ref,
+                'Session pooler username project ref does not match SUPABASE_PROJECT_REF')
+        return host, 'session pooler'
+    raise ReleaseCheckError('Unrecognized Supabase host. Use the Session pooler URI copied from Supabase Connect.')
+
+
 def migrate(dsn, project_ref, staging):
     try:
         params = parse_dsn(dsn)
     except psycopg2.ProgrammingError:
         raise ReleaseCheckError('Invalid database URI. Copy the Session pooler URI and URL-encode its password.') from None
-    host = params.get('host', '')
-    user = params.get('user', '')
-    direct = host == f'db.{project_ref}.supabase.co'
-    pooler = re.fullmatch(r'[a-z0-9-]+\.pooler\.supabase\.com', host) and user.endswith('.' + project_ref)
-    require(direct or pooler, 'Database DSN does not match the approved project')
-    require(not params.get('hostaddr') and not params.get('service'), 'Unexpected database routing parameters')
+    host, route = database_route(params, project_ref)
     port = params.get('port') or '5432'
     require(port == '5432', 'Use Supabase Direct or Session pooler on port 5432 for migrations')
     tls = params.get('sslmode', 'require')
     require(tls in ('require', 'verify-ca', 'verify-full'), 'The database URI must require TLS')
-    route = 'direct' if direct else 'session pooler'
     print(f'Supabase route: {route}; port 5432; sslmode={tls}.', flush=True)
     try:
-        conn = psycopg2.connect(dsn, sslmode=tls, connect_timeout=10, gssencmode='disable')
+        conn = psycopg2.connect(dsn, host=host, sslmode=tls, connect_timeout=10, gssencmode='disable')
     except psycopg2.OperationalError as error:
         raise connection_error(error, host, port, route, tls) from None
     with closing(conn):
