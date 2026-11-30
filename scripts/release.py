@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import re
+import socket
 import sys
 import time
 from urllib.error import HTTPError
@@ -93,16 +94,58 @@ def apply_migrations(conn, staging):
         print(f'Migration {filename} verified and applied.', flush=True)
 
 
+def connection_error(error, host, port, route, tls):
+    # Inspect libpq diagnostics locally. Never emit them, since they can contain routing data.
+    message = str(error).lower()
+    if any(term in message for term in (
+        'password authentication failed', 'tenant or user not found', 'role does not exist',
+        'no password supplied', 'client login', 'sasl authentication',
+    )):
+        reason = 'Authentication or pooler tenant rejected. Check the copied username and encoded password.'
+    elif any(term in message for term in ('certificate', 'ssl', 'tls')):
+        reason = 'TLS negotiation or certificate verification failed. Check the SSL mode and CA file.'
+    elif 'could not translate host name' in message or 'name or service not known' in message:
+        reason = 'The endpoint did not resolve in GitHub Actions. Copy the host from Supabase Connect.'
+    elif 'database' in message and 'does not exist' in message:
+        reason = 'The database name was rejected. Check the database path from Supabase Connect.'
+    elif any(term in message for term in ('timeout', 'unreachable', 'refused', 'no route', 'timed out')):
+        try:
+            families = {entry[0] for entry in socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)}
+        except OSError:
+            families = set()
+        if families == {socket.AF_INET6}:
+            reason = 'The endpoint resolves only to IPv6 and the connection failed. Use the IPv4 Session pooler.'
+        elif not families:
+            reason = 'DNS resolution failed while checking the endpoint.'
+        else:
+            reason = 'The database endpoint was not reachable. Check Network Restrictions and the Session pooler.'
+    else:
+        reason = 'The database connection failed. Check the Session pooler URI, credentials and Network Restrictions.'
+    return ReleaseCheckError(f'Supabase connection ({route}, port {port}, sslmode={tls}): {reason}')
+
+
 def migrate(dsn, project_ref, staging):
-    params = parse_dsn(dsn)
+    try:
+        params = parse_dsn(dsn)
+    except psycopg2.ProgrammingError:
+        raise ReleaseCheckError('Invalid database URI. Copy the Session pooler URI and URL-encode its password.') from None
     host = params.get('host', '')
     user = params.get('user', '')
-    require(host == f'db.{project_ref}.supabase.co'
-            or (host.endswith('.pooler.supabase.com') and user.endswith('.' + project_ref)),
-            'Database DSN does not match the approved project')
+    direct = host == f'db.{project_ref}.supabase.co'
+    pooler = re.fullmatch(r'[a-z0-9-]+\.pooler\.supabase\.com', host) and user.endswith('.' + project_ref)
+    require(direct or pooler, 'Database DSN does not match the approved project')
     require(not params.get('hostaddr') and not params.get('service'), 'Unexpected database routing parameters')
-    tls = 'verify-full' if params.get('sslmode') == 'verify-full' else 'require'
-    with closing(psycopg2.connect(dsn, sslmode=tls, connect_timeout=10)) as conn:
+    port = params.get('port') or '5432'
+    require(port == '5432', 'Use Supabase Direct or Session pooler on port 5432 for migrations')
+    tls = params.get('sslmode', 'require')
+    require(tls in ('require', 'verify-ca', 'verify-full'), 'The database URI must require TLS')
+    route = 'direct' if direct else 'session pooler'
+    print(f'Supabase route: {route}; port 5432; sslmode={tls}.', flush=True)
+    try:
+        conn = psycopg2.connect(dsn, sslmode=tls, connect_timeout=10, gssencmode='disable')
+    except psycopg2.OperationalError as error:
+        raise connection_error(error, host, port, route, tls) from None
+    with closing(conn):
         apply_migrations(conn, staging)
 
 
@@ -197,6 +240,8 @@ def main():
         print(f'Release failed at {stage} ({type(error).__name__}).', file=sys.stderr)
         if isinstance(error, ReleaseCheckError):
             print(str(error), file=sys.stderr)
+        if isinstance(error, psycopg2.Error) and re.fullmatch(r'[0-9A-Z]{5}', error.pgcode or ''):
+            print(f'PostgreSQL SQLSTATE: {error.pgcode}.', file=sys.stderr)
         if isinstance(error, HTTPError):
             print(f'HTTP status {error.code}.', file=sys.stderr)
         # Suppress gateway bodies, database errors and configuration values.

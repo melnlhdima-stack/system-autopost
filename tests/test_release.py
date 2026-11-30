@@ -19,6 +19,29 @@ class ReleaseTests(unittest.TestCase):
     service = {'autoDeployTrigger': 'off', 'repo': 'https://github.com/example/system-autopost',
                'serviceDetails': {'url': 'https://fixture.onrender.com'}}
 
+    @patch.object(release.socket, 'getaddrinfo')
+    def test_ipv6_failure_and_auth_diagnostics_hide_secrets(self, dns):
+        dns.return_value = [(release.socket.AF_INET6,)]
+        host = 'db.example.supabase.co'
+        secret = 'fixture-private'
+        ipv6 = release.connection_error(OSError('network is unreachable ' + secret),
+                                        host, '5432', 'direct', 'require')
+        auth = release.connection_error(OSError('password authentication failed ' + secret),
+                                        host, '5432', 'session pooler', 'require')
+        self.assertIn('IPv6', str(ipv6))
+        self.assertIn('Authentication', str(auth))
+        for result in (ipv6, auth):
+            self.assertNotIn(secret, str(result))
+            self.assertNotIn(host, str(result))
+
+    @patch.object(release.psycopg2, 'connect')
+    def test_rejects_transaction_pooler_before_connection(self, connect):
+        ref = 'b' * 20
+        dsn = f'postgresql://postgres.{ref}:fixture@aws-0-test.pooler.supabase.com:6543/postgres'
+        with self.assertRaisesRegex(release.ReleaseCheckError, 'port 5432'):
+            release.migrate(dsn, ref, True)
+        connect.assert_not_called()
+
     @patch.object(release, 'migrate')
     @patch.object(release, 'request_json')
     def test_reports_all_empty_fields_before_provider_calls(self, request, migrate):
