@@ -1,0 +1,44 @@
+"""Bounded one-shot runner for OLX and supplier tasks. No infrastructure provisioning."""
+import json
+import os
+from contextlib import closing
+import logging
+from app import get_db, download_feed, parse_feed
+import supplier_sync
+import publish_queue
+import olx_maintenance
+
+logger = logging.getLogger(__name__)
+
+def run_cycle(factory=get_db, download=download_feed, parse=parse_feed):
+    if os.getenv('AUTOPOST_SCHEDULER_ENABLED') != '1':
+        return {'status':'disabled'}
+    # Session-level lock shared by cron invocations; connection close releases it.
+    with closing(factory()) as lock:
+        lock.autocommit = True
+        with lock.cursor() as cur:
+            cur.execute("SELECT pg_try_advisory_lock(hashtextextended('system-autopost:cycle',0))")
+            if not cur.fetchone()[0]:
+                return {'status':'busy'}
+        results = {'status':'success'}
+        tasks = (
+            ('suppliers',lambda:supplier_sync.run_due(factory,download,parse)),
+            ('publications',lambda:publish_queue.run_due(factory)),
+            ('maintenance',lambda:olx_maintenance.run_due(factory)),
+            ('reconciliation',lambda:publish_queue.reconcile_due(factory)),
+        )
+        for name, task in tasks:
+            try:
+                results[name] = task()
+                if any(r.get('status')=='error' or r.get('state') in ('review','lookup_error') for r in results[name]):
+                    results['status']='partial'
+            except Exception as exc:
+                logger.warning('Cycle task %s failed: %s',name,type(exc).__name__)
+                results[name]=[]
+                results['status']='partial'
+        return results
+
+if __name__ == '__main__':
+    result=run_cycle()
+    print(json.dumps(result,ensure_ascii=False))
+    raise SystemExit(1 if result['status']=='partial' else 0)
