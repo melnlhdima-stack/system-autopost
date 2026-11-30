@@ -5,7 +5,7 @@ import socket
 import secrets
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from contextlib import closing
-from urllib.parse import urlsplit
+from urllib.parse import quote, urlsplit
 import psycopg2
 import ai_import
 import ai_usage
@@ -783,7 +783,6 @@ def bulk_edit_products():
 
 def download_feed(url):
     # Admin-only public HTTPS sources; pin the resolved public IP to prevent DNS rebinding.
-    from urllib.parse import urlsplit
     import ipaddress, http.client, ssl
     u = urlsplit(url)
     if u.scheme != 'https' or not u.hostname or u.username or u.password or u.port not in (None,443):
@@ -795,7 +794,11 @@ def download_feed(url):
     conn = http.client.HTTPSConnection(u.hostname, timeout=20, context=ssl.create_default_context())
     conn._create_connection = lambda address, timeout, source_address=None: socket.create_connection((ip,443),timeout,source_address)
     try:
-        conn.request('GET', (u.path or '/') + ('?'+u.query if u.query else ''), headers={'Accept-Encoding':'identity','User-Agent':'SystemAutoPost/1.6'})
+        # Preserve encoded octets and query delimiters while encoding Unicode in the HTTP target.
+        target = quote(u.path or '/', safe="/:@!$&'()*+,;=%")
+        if u.query:
+            target += '?' + quote(u.query, safe="/?:@!$&'()*+,;=%[]")
+        conn.request('GET', target, headers={'Accept-Encoding':'identity','User-Agent':'SystemAutoPost/1.6'})
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError('Джерело повернуло HTTP '+str(response.status)+' (редиректи не підтримуються).')
