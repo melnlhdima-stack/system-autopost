@@ -12,7 +12,10 @@ from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import psycopg2
-from psycopg2.extensions import parse_dsn
+if __package__:
+    from .release_checks import backup_checksum, backup_database, catalog_smoke
+else:
+    from release_checks import backup_checksum, backup_database, catalog_smoke
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -143,22 +146,7 @@ def database_route(params, project_ref):
     raise ReleaseCheckError('Unrecognized Supabase host after parsing. Check the copied Session pooler host and that the password is URL-encoded.')
 
 
-def migrate(dsn, project_ref, staging):
-    dsn = dsn.strip()
-    scheme, separator, remainder = dsn.partition('://')
-    if separator and scheme in ('postgresql', 'postgres'):
-        authority = re.split(r'[/#?]', remainder, maxsplit=1)[0]
-        # libpq accepts some raw delimiters and can mistake part of the password for the host.
-        require(authority.count('@') <= 1 and '#' not in remainder,
-                'The database URI contains an unescaped delimiter. URL-encode special characters in the password.')
-    try:
-        params = parse_dsn(dsn)
-    except psycopg2.ProgrammingError:
-        raise ReleaseCheckError('Invalid database URI. Copy the Session pooler URI and URL-encode its password.') from None
-    migrate_database(params, project_ref, staging, dsn)
-
-
-STAGING_DB_FIELDS = {
+DB_FIELDS = {
     'DB_HOST': 'host',
     'DB_PORT': 'port',
     'DB_NAME': 'dbname',
@@ -167,22 +155,23 @@ STAGING_DB_FIELDS = {
 }
 
 
-def migrate_database(params, project_ref, staging, dsn=None):
+def connection_options(params, project_ref):
     require(not os.getenv('PGHOSTADDR') and not os.getenv('PGSERVICE'), 'Unexpected libpq routing environment')
     host, route = database_route(params, project_ref)
     port = params.get('port') or '5432'
     require(port == '5432', 'Use Supabase Direct or Session pooler on port 5432 for migrations')
     tls = params.get('sslmode', 'require')
     require(tls in ('require', 'verify-ca', 'verify-full'), 'The database URI must require TLS')
-    print(f'Supabase route: {route}; port 5432; sslmode={tls}.', flush=True)
-    options = dict(host=host, sslmode=tls, connect_timeout=10, gssencmode='disable')
+    return (params | dict(host=host, sslmode=tls, connect_timeout=10, gssencmode='disable')), route
+
+
+def migrate_database(params, project_ref, staging):
+    options, route = connection_options(params, project_ref)
+    print(f'Supabase route: {route}; port 5432; sslmode={options["sslmode"]}.', flush=True)
     try:
-        if staging and dsn is None:
-            conn = psycopg2.connect(**(params | options))
-        else:
-            conn = psycopg2.connect(dsn, **options)
+        conn = psycopg2.connect(**options)
     except psycopg2.OperationalError as error:
-        raise connection_error(error, host, port, route, tls) from None
+        raise connection_error(error, options['host'], '5432', route, options['sslmode']) from None
     with closing(conn):
         apply_migrations(conn, staging)
 
@@ -201,18 +190,24 @@ def verify(url, headers):
             and b'name="csrf"' in html, 'AI import form is unavailable')
 
 
-def main():
+def main(backup_only=False):
     stage = 'configuration'
     try:
-        staging = os.environ['RELEASE_TARGET'] == 'staging'
+        target = os.environ['RELEASE_TARGET']
+        require(target in ('staging', 'production'), 'Unknown release target')
+        staging = target == 'staging'
+        require(not backup_only or not staging, 'Backups in this workflow are production-only')
+        if not staging:
+            require(os.environ.get('GITHUB_REF') == 'refs/heads/main', 'Production release requires main')
         required = (
             'RELEASE_SHA', 'RENDER_SERVICE_ID', 'SUPABASE_PROJECT_REF',
             'RENDER_API_KEY', 'SMOKE_USERNAME', 'SMOKE_PASSWORD',
         )
-        if staging:
-            required += ('PRODUCTION_RENDER_SERVICE_ID', 'PRODUCTION_SUPABASE_PROJECT_REF', *STAGING_DB_FIELDS)
-        else:
-            required += ('MIGRATION_DATABASE_URL',)
+        required += ('PRODUCTION_RENDER_SERVICE_ID', 'PRODUCTION_SUPABASE_PROJECT_REF', *DB_FIELDS)
+        if backup_only:
+            required += ('PRODUCTION_BACKUP_PASSPHRASE',)
+        if not staging:
+            required += ('RUNNER_TEMP', 'GITHUB_RUN_ID', 'GITHUB_RUN_ATTEMPT')
         missing = [name for name in required if not os.getenv(name, '').strip()]
         require(not missing, 'Missing GitHub Actions configuration: ' + ', '.join(missing))
         sha = os.environ['RELEASE_SHA'].strip()
@@ -221,13 +216,20 @@ def main():
         require(re.fullmatch(r'[0-9a-f]{40}', sha), 'A full commit SHA is required')
         require(re.fullmatch(r'srv-[a-z0-9]+', service_id), 'Invalid Render service ID')
         require(re.fullmatch(r'[a-z0-9]{20}', project_ref), 'Invalid Supabase project reference')
+        production_service = os.environ['PRODUCTION_RENDER_SERVICE_ID'].strip()
+        production_project = os.environ['PRODUCTION_SUPABASE_PROJECT_REF'].strip()
+        require(re.fullmatch(r'srv-[a-z0-9]+', production_service)
+                and re.fullmatch(r'[a-z0-9]{20}', production_project), 'Invalid production target references')
         if staging:
-            production_service = os.environ['PRODUCTION_RENDER_SERVICE_ID'].strip()
-            production_project = os.environ['PRODUCTION_SUPABASE_PROJECT_REF'].strip()
-            require(re.fullmatch(r'srv-[a-z0-9]+', production_service)
-                    and re.fullmatch(r'[a-z0-9]{20}', production_project)
-                    and service_id != production_service and project_ref != production_project,
+            require(service_id != production_service and project_ref != production_project,
                     'Staging must use a separate Render service and Supabase project')
+        else:
+            require(service_id == production_service and project_ref == production_project,
+                    'Production targets must match the approved repository references')
+        params = {
+            parameter: os.environ[name] if name == 'DB_PASSWORD' else os.environ[name].strip()
+            for name, parameter in DB_FIELDS.items()
+        }
         token = os.environ['RENDER_API_KEY']
         username, password = os.environ['SMOKE_USERNAME'], os.environ['SMOKE_PASSWORD']
         auth = {'Authorization': 'Basic ' + base64.b64encode(f'{username}:{password}'.encode()).decode()}
@@ -245,15 +247,25 @@ def main():
         url = service['serviceDetails']['url'].rstrip('/')
         require(re.fullmatch(r'https://[a-z0-9-]+\.onrender\.com', url), 'Unexpected Render service URL')
 
+        if not staging:
+            stage = 'production backup'
+            run = os.environ['GITHUB_RUN_ID']
+            attempt = os.environ['GITHUB_RUN_ATTEMPT']
+            require(run.isdecimal() and attempt.isdecimal(), 'Invalid backup run identifier')
+            path = Path(os.environ['RUNNER_TEMP']) / f'autopost-production-{run}-{attempt}.dump.gpg'
+            marker = path.with_suffix('.sha256')
+            prefix = f'{sha}:{project_ref}:{service_id}:'
+            if backup_only:
+                options, _ = connection_options(params, project_ref)
+                backup_database(options, path, os.environ['PRODUCTION_BACKUP_PASSPHRASE'])
+                marker.write_text(prefix + backup_checksum(path))
+                print('Encrypted production catalog backup created and archive listing verified.')
+                return 0
+            require(path.is_file() and marker.is_file()
+                    and marker.read_text() == prefix + backup_checksum(path),
+                    'A verified backup for this production run is required')
         stage = 'database migration'
-        if staging:
-            params = {
-                parameter: os.environ[name] if name == 'DB_PASSWORD' else os.environ[name].strip()
-                for name, parameter in STAGING_DB_FIELDS.items()
-            }
-            migrate_database(params, project_ref, staging=True)
-        else:
-            migrate(os.environ['MIGRATION_DATABASE_URL'], project_ref, staging=False)
+        migrate_database(params, project_ref, staging=staging)
         stage = 'Render deploy'
         deploy = request_json(service_api + '/deploys', render_auth, {'commitId': sha})
         deploy_id = deploy.get('id', '')
@@ -281,6 +293,9 @@ def main():
                     raise
                 time.sleep(5)
         print('Health, database, version, catalog, AI accounting and import form checks passed.')
+        if staging:
+            stage = 'staging catalog write checks'
+            catalog_smoke(url, auth, NoRedirect())
         return 0
     except Exception as error:
         print(f'Release failed at {stage} ({type(error).__name__}).', file=sys.stderr)
@@ -295,4 +310,4 @@ def main():
 
 
 if __name__ == '__main__':
-    raise SystemExit(main())
+    raise SystemExit(main(backup_only=sys.argv[1:] == ['--backup-only']))

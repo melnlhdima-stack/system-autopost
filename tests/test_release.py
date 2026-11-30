@@ -40,46 +40,22 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, 'apply_migrations')
     @patch.object(release.psycopg2, 'connect')
     def test_staging_passes_raw_password_as_keyword_argument(self, connect, apply):
-        from psycopg2.extensions import make_dsn
+        from psycopg2.extensions import make_dsn, parse_dsn
         ref = 'b' * 20
-        params = {key: self.configuration[name] for name, key in release.STAGING_DB_FIELDS.items()}
+        params = {key: self.configuration[name] for name, key in release.DB_FIELDS.items()}
         release.migrate_database(params, ref, staging=True)
         self.assertEqual(connect.call_args.args, ())
         self.assertEqual(connect.call_args.kwargs['password'], params['password'])
-        self.assertEqual(release.parse_dsn(make_dsn(**connect.call_args.kwargs))['password'], params['password'])
+        self.assertEqual(parse_dsn(make_dsn(**connect.call_args.kwargs))['password'], params['password'])
         self.assertEqual(connect.call_args.kwargs['sslmode'], 'require')
         apply.assert_called_once_with(connect.return_value, True)
 
     @patch.object(release.psycopg2, 'connect')
     def test_staging_rejects_wrong_project_with_separate_fields(self, connect):
-        params = {key: self.configuration[name] for name, key in release.STAGING_DB_FIELDS.items()}
+        params = {key: self.configuration[name] for name, key in release.DB_FIELDS.items()}
         params['user'] = 'postgres.' + 'c' * 20
         with self.assertRaisesRegex(release.ReleaseCheckError, 'does not match'):
             release.migrate_database(params, 'b' * 20, staging=True)
-        connect.assert_not_called()
-
-    @patch.object(release, 'apply_migrations')
-    @patch.object(release.psycopg2, 'connect')
-    def test_session_pooler_parses_documented_format(self, connect, apply):
-        ref = 'b' * 20
-        dsn = (f'postgresql://postgres.{ref}:synthetic%40p%23%2F%25%3A%2B%3F'
-               '@aws-1-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require')
-        self.assertEqual(release.parse_dsn(dsn)['password'], 'synthetic@p#/%:+?')
-        release.migrate(dsn, ref, True)
-        connect.assert_called_once_with(dsn, host='aws-1-eu-central-1.pooler.supabase.com',
-                                        sslmode='require', connect_timeout=10, gssencmode='disable')
-        apply.assert_called_once_with(connect.return_value, True)
-
-    @patch.object(release.psycopg2, 'connect')
-    def test_raw_password_delimiters_fail_before_connect_without_leaking(self, connect):
-        ref = 'b' * 20
-        for password in ('synthetic@password', 'synthetic#password'):
-            with self.assertRaisesRegex(release.ReleaseCheckError, 'unescaped delimiter') as failure:
-                release.migrate(
-                    f'postgresql://postgres.{ref}:{password}@aws-1-eu-central-1.pooler.supabase.com:5432/postgres',
-                    ref, True,
-                )
-            self.assertNotIn(password, str(failure.exception))
         connect.assert_not_called()
 
     @patch.object(release.psycopg2, 'connect')
@@ -92,15 +68,15 @@ class ReleaseTests(unittest.TestCase):
             (f'db.{other}.supabase.co', 'postgres', 'does not match'),
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(release.ReleaseCheckError, reason):
-                release.migrate(f'postgresql://{user}:synthetic@{host}:5432/postgres', ref, True)
+                release.migrate_database({'host': host, 'user': user, 'port': '5432'}, ref, True)
         connect.assert_not_called()
 
     @patch.object(release.psycopg2, 'connect')
     def test_rejects_transaction_pooler_before_connection(self, connect):
         ref = 'b' * 20
-        dsn = f'postgresql://postgres.{ref}:fixture@aws-0-test.pooler.supabase.com:6543/postgres'
         with self.assertRaisesRegex(release.ReleaseCheckError, 'port 5432'):
-            release.migrate(dsn, ref, True)
+            release.migrate_database({'host': 'aws-0-test.pooler.supabase.com', 'user': 'postgres.' + ref,
+                                      'port': '6543'}, ref, True)
         connect.assert_not_called()
 
     @patch.object(release, 'migrate_database')
@@ -118,7 +94,8 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release, 'migrate_database')
     @patch.object(release, 'request_json')
     @patch.object(release, 'request')
-    def test_release_uses_expected_commit_and_read_only_checks(self, form, request, migrate):
+    @patch.object(release, 'catalog_smoke')
+    def test_release_uses_expected_commit_and_read_only_checks(self, catalog, form, request, migrate):
         form.return_value.__enter__.return_value.read.return_value = (
             b'<form id="screenshot-form"><input name="csrf"></form><form id="ai-draft"></form>'
         )
@@ -131,9 +108,10 @@ class ReleaseTests(unittest.TestCase):
         with patch.dict(os.environ, self.configuration):
             self.assertEqual(release.main(), 0)
         migrate.assert_called_once_with({
-            parameter: self.configuration[name] for name, parameter in release.STAGING_DB_FIELDS.items()
+            parameter: self.configuration[name] for name, parameter in release.DB_FIELDS.items()
         }, 'b' * 20, staging=True)
         self.assertTrue(form.call_args.args[0].endswith('/ai-import'))
+        catalog.assert_called_once()
         self.assertEqual(request.call_args_list[1].args[2], {'commitId': 'a' * 40})
         self.assertTrue(all(len(call.args) == 2 for call in request.call_args_list[2:]))
 
@@ -143,6 +121,19 @@ class ReleaseTests(unittest.TestCase):
         with patch.dict(os.environ, {**self.configuration, 'SUPABASE_PROJECT_REF': 'c' * 20}):
             self.assertEqual(release.main(), 1)
         request.assert_not_called()
+        migrate.assert_not_called()
+
+    @patch.object(release, 'migrate_database')
+    @patch.object(release, 'request_json')
+    def test_production_cannot_migrate_without_verified_backup(self, request, migrate):
+        import tempfile
+        request.return_value = self.service
+        with tempfile.TemporaryDirectory() as path, patch.dict(os.environ, {
+            **self.configuration, 'RELEASE_TARGET': 'production', 'GITHUB_REF': 'refs/heads/main',
+            'RENDER_SERVICE_ID': 'srv-production', 'SUPABASE_PROJECT_REF': 'c' * 20,
+            'RUNNER_TEMP': path, 'GITHUB_RUN_ID': '123', 'GITHUB_RUN_ATTEMPT': '1',
+        }):
+            self.assertEqual(release.main(), 1)
         migrate.assert_not_called()
 
     @patch.object(release, 'migrate_database')

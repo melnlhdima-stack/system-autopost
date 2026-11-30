@@ -5,7 +5,7 @@ import io
 import os
 from pathlib import Path
 import sys
-from threading import Event
+from threading import Event, Thread
 from unittest.mock import patch
 
 from PIL import Image
@@ -16,7 +16,9 @@ sys.path.insert(0, str(ROOT))
 os.environ.update(ADMIN_USERNAME='test', ADMIN_PASSWORD='test', SECRET_KEY='test',
                   OPENAI_API_KEY='fixture', OPENAI_MODEL='gpt-6-luna', AI_DAILY_LIMIT='2')
 import app
-from scripts.release import ReleaseCheckError, apply_migrations
+from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
+from scripts.release_checks import catalog_smoke
+from werkzeug.serving import make_server
 
 
 def main():
@@ -118,6 +120,23 @@ def main():
         usage = client().get('/ai-import/usage', base_url='https://localhost', headers=credentials)
         assert usage.json['attempts'] == 2
         assert usage.json['estimated_usd'] == '0.00030000'
+    with patch.object(app, 'get_db', side_effect=lambda: psycopg2.connect(**db)), \
+            patch.dict(app.app.config, {'SESSION_COOKIE_SECURE': False}), \
+            patch.dict(os.environ, {'GITHUB_RUN_ID': '1234'}):
+        server = make_server('127.0.0.1', 0, app.app)
+        worker = Thread(target=server.serve_forever, daemon=True)
+        worker.start()
+        try:
+            url = f'http://127.0.0.1:{server.server_port}'
+            catalog_smoke(url, credentials, NoRedirect())
+            catalog_smoke(url, credentials, NoRedirect())
+            with closing(psycopg2.connect(**db)) as conn, conn.cursor() as cur:
+                cur.execute("SELECT title FROM products WHERE sku = 'STAGING-SMOKE-1234'")
+                assert cur.fetchall() == [('STAGING-SMOKE-1234 - edited',)]
+        finally:
+            server.shutdown()
+            worker.join(5)
+            server.server_close()
     print('AI integration passed: authentication, CSRF, migration, concurrency, cache, quota and usage')
 
 
