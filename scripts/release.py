@@ -180,7 +180,7 @@ def verify(url, headers):
     require(request_json(url + '/health', {}).get('status') == 'ok', 'Health check failed')
     require(request_json(url + '/api/database', headers).get('status') == 'connected', 'Database check failed')
     status = request_json(url + '/api/status', headers)
-    require(status.get('version') == '1.8' and status.get('statistics', {}).get('database_connected'),
+    require(status.get('version') == '2.3' and status.get('statistics', {}).get('database_connected'),
             'Version or catalog statistics check failed')
     usage = request_json(url + '/ai-import/usage', headers)
     require(type(usage.get('attempts')) is int and type(usage.get('limit')) is int, 'AI accounting check failed')
@@ -188,6 +188,10 @@ def verify(url, headers):
         html = response.read(128 * 1024)
     require(b'id="screenshot-form"' in html and b'id="ai-draft"' in html
             and b'name="csrf"' in html, 'AI import form is unavailable')
+    for section in ('accounts', 'pricing', 'publications', 'sync', 'queue'):
+        with request(url + '/operations/' + section, headers) as response:
+            body = response.read(512 * 1024)
+        require(b'name="csrf"' in body or 'Записи'.encode('utf-8') in body, 'Operations page unavailable: ' + section)
 
 
 def main(backup_only=False):
