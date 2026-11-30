@@ -26,3 +26,4 @@ jobs:
         env:
           PRODUCTION_RENDER_SERVICE_ID: ${{ vars.PRODUCTION_RENDER_SERVICE_ID || secrets.PRODUCTION_RENDER_SERVICE_ID }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
+          RENDER_CRON_SETUP_API_KEY: ${{ secrets.RENDER_CRON_SETUP_API_KEY }}

@@ -3,7 +3,7 @@ import os
 import re
 import sys
 from urllib.error import HTTPError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 if __package__:
     from .release import ReleaseCheckError, request_json, require
@@ -27,7 +27,7 @@ FLAGS = {
 
 def main():
     production = os.environ['PRODUCTION_RENDER_SERVICE_ID'].strip()
-    key = os.environ['RENDER_API_KEY'].strip()
+    key = (os.getenv('RENDER_CRON_SETUP_API_KEY') or os.environ['RENDER_API_KEY']).strip()
     require(re.fullmatch(r'srv-[a-z0-9]+', production) and key, 'Missing production Render configuration.')
     auth = {'Authorization': 'Bearer ' + key}
     source = request_json(f'{API}/services/{production}', auth)
@@ -86,7 +86,14 @@ if __name__ == '__main__':
     try:
         main()
     except HTTPError as exc:
-        print(f'Render scheduler setup returned HTTP {exc.code}.', file=sys.stderr)
+        path = urlsplit(exc.url).path
+        if path.endswith('/env-vars'):
+            operation = 'read production service environment variables'
+        elif path.endswith('/services'):
+            operation = 'list or create workspace services'
+        else:
+            operation = 'read production service'
+        print(f'Render could not {operation}: HTTP {exc.code}.', file=sys.stderr)
         raise SystemExit(1)
     except (KeyError, OSError, RuntimeError, ValueError) as exc:
         reason = str(exc) if isinstance(exc, ReleaseCheckError) else type(exc).__name__
