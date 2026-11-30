@@ -2,6 +2,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import io
+from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 from cryptography.fernet import Fernet
 import os
@@ -18,6 +19,7 @@ sys.path.insert(0, str(ROOT))
 os.environ.update(ADMIN_USERNAME='test', ADMIN_PASSWORD='test', SECRET_KEY='test',
                   OPENAI_API_KEY='fixture', OPENAI_MODEL='gpt-6-luna', AI_DAILY_LIMIT='2')
 import app
+import publish_queue
 from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
 from scripts.release_checks import catalog_smoke
 from werkzeug.serving import make_server
@@ -236,6 +238,42 @@ def main():
         assert cur.fetchall() == [('Local SEO',200,250,False,None)]
         cur.execute("SELECT status,count(*) FROM sync_logs WHERE supplier_id=%s GROUP BY status ORDER BY status", (sid,))
         assert cur.fetchall() == [('error',1),('success',2)]
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE products SET description='Fixture description', images='[\"https://example.org/photo.jpg\"]'::jsonb WHERE id=1")
+        cur.execute("SELECT id FROM publications WHERE product_id=1")
+        pub = cur.fetchone()[0]
+    fields = dict(confirm='yes', city_id='1',contact_name='Fixture',phone='+380000000000',
+                  attributes='[]',scheduled_at=datetime.now(timezone.utc).isoformat())
+    with closing(factory()) as conn, conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+        publish_queue.enqueue(cur,pub,fields)
+    with patch.dict(os.environ, {'OLX_PUBLISH_ENABLED':'0'}), patch('olx_api.request_json') as remote:
+        assert publish_queue.run_due(factory)==[]
+        remote.assert_not_called()
+    settings = dict(OLX_PUBLISH_ENABLED='1',OLX_OAUTH_ENABLED='1',OLX_CLIENT_ID='fixture',
+                    OLX_CLIENT_SECRET='fixture',OLX_REDIRECT_URI='https://localhost/auth/olx/callback',
+                    OLX_TOKEN_KEY=key,SECRET_KEY='fixture')
+    with patch.dict(os.environ,settings), patch('olx_api.request_json',side_effect=[
+        {'data':[]},{'data':{'id':1001,'status':'active'}}]) as remote:
+        assert publish_queue.run_due(factory)==[dict(id=pub,state='submitted')]
+        assert publish_queue.run_due(factory)==[]
+        assert remote.call_count==2
+        assert remote.call_args_list[1].args[1]=='POST'
+        assert remote.call_args_list[1].args[2]['auto_extend_enabled'] is False
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute('SELECT status,olx_ad_id FROM publications WHERE id=%s',(pub,))
+        assert cur.fetchone()==('published','1001')
+        cur.execute("INSERT INTO products (title,description,images,sale_price,currency,available) VALUES ('Other','Description','[\"https://example.org/photo.jpg\"]',200,'UAH',true) RETURNING id")
+        other=cur.fetchone()[0]
+        cur.execute("INSERT INTO publications (product_id,account_id,olx_category_id,status) VALUES (%s,%s,'100','draft') RETURNING id",(other,aid))
+        other_pub=cur.fetchone()[0]
+    with closing(factory()) as conn, conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+        publish_queue.enqueue(cur,other_pub,fields)
+    with patch.dict(os.environ,settings), patch('olx_api.request_json',side_effect=[
+        {'data':[]},app.olx_auth.olx_api.OLXError('fixture lost response')]) as remote:
+        assert publish_queue.run_due(factory)==[dict(id=other_pub,state='review')]
+        assert publish_queue.run_due(factory)==[]
+        assert remote.call_count==2
+    print('Publication integration passed: queue, disabled mode, submission, ambiguous response and no duplicate retry')
     print('Supplier sync integration passed: scheduling, rollback, pricing and local content preservation')
     print('OLX OAuth integration passed with mocked upstream and disposable PostgreSQL')
     print('Operations integration passed: authorization, CSRF, pricing, drafts, duplicate prevention, navigation')
