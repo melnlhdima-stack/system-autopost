@@ -485,7 +485,6 @@ def main():
             assert photos[1:] == original_photos
             cover_path = photos[0].split('/prom/', 1)[1]
             photo = io.BytesIO()
-            from PIL import Image
             Image.new('RGB', (100, 160), 'orange').save(photo, 'PNG')
             with patch.object(app, 'download_feed', return_value=photo.getvalue()) as fetch:
                 cover = c.get('/prom/' + cover_path)
