@@ -72,7 +72,7 @@ def register(app, get_db):
                         if not name or len(name) > 200 or '\x00' in name or (high is not None and high < low):
                             raise ValueError('Перевірте назву та діапазон.')
                         cur.execute('LOCK TABLE public.pricing_rules IN SHARE ROW EXCLUSIVE MODE')
-                        cur.execute('SELECT 1 FROM public.pricing_rules WHERE active AND supplier_id IS NOT DISTINCT FROM %s AND (max_price IS NULL OR max_price >= %s) AND (%s IS NULL OR min_price IS NULL OR min_price <= %s) LIMIT 1', (supplier, low, high, high))
+                        cur.execute('SELECT 1 FROM public.pricing_rules WHERE active AND supplier_id IS NOT DISTINCT FROM %s AND (max_price IS NULL OR max_price >= %s) AND (%s::numeric IS NULL OR min_price IS NULL OR min_price <= %s) LIMIT 1', (supplier, low, high, high))
                         if cur.fetchone():
                             raise ValueError('Діапазон перетинається з активним правилом.')
                         cur.execute('INSERT INTO public.pricing_rules (name,supplier_id,min_price,max_price,markup_percent,markup_fixed,active) VALUES (%s,%s,%s,%s,%s,%s,true)', (name,supplier,low,high,percent,fixed))
