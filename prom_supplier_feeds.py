@@ -7,7 +7,7 @@ from openai import AsyncOpenAI
 from psycopg2.extras import RealDictCursor
 
 from prom_export import build_feed
-from prom_import_builder import enrich_product_with_ai
+from prom_import_builder import CONTENT_VERSION, enrich_product_with_ai
 
 PRODUCTS = """
     SELECT p.id,p.sku,p.title,p.description,p.brand,p.category,price.sale_price,p.currency,
@@ -67,7 +67,9 @@ def run_pending(get_db, limit=100):
     if os.getenv('PROM_FEED_AI_ENABLED') != '1':
         return []
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(PRODUCTS + " AND c.payload IS NULL AND price.sale_price>0 ORDER BY p.id LIMIT %s", (limit,))
+        cur.execute(PRODUCTS + """ AND c.payload->>'content_version' IS DISTINCT FROM %s
+                    AND price.sale_price>0 ORDER BY p.id LIMIT %s""",
+                    (str(CONTENT_VERSION), limit))
         products = cur.fetchall()
     if not products:
         return []
