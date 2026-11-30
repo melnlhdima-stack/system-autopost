@@ -5,6 +5,7 @@ import re
 import secrets
 import psycopg2
 import olx_auth
+import publish_queue
 from psycopg2.extras import RealDictCursor
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 
@@ -111,6 +112,9 @@ def register(app, get_db):
                             raise ValueError('Для цього товару й магазину вже існує запис.')
                         cur.execute("INSERT INTO public.publications (product_id,account_id,olx_category_id,status) VALUES (%s,%s,%s,'draft')", (pid,aid,category))
                         flash('Локальну чернетку створено. На OLX нічого не надіслано.', 'ok')
+                    elif section == 'queue' and action == 'schedule':
+                        publish_queue.enqueue(cur, positive_id(request.form.get('id')), request.form)
+                        flash('Завдання збережено. Надсилання залежить від активації планувальника.', 'ok')
                     else:
                         abort(400)
                     if preview is None:
@@ -120,7 +124,7 @@ def register(app, get_db):
                 elif section == 'pricing':
                     cur.execute('SELECT r.*,s.name AS supplier_name FROM public.pricing_rules r LEFT JOIN public.suppliers s ON s.id=r.supplier_id ORDER BY r.id DESC LIMIT 500')
                 elif section in ('publications','queue'):
-                    cur.execute("SELECT b.id,b.status,b.olx_category_id,b.olx_ad_id,p.title,p.available,p.sale_price,a.name AS account_name,a.active AS account_active FROM public.publications b JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id ORDER BY b.id DESC LIMIT 500")
+                    cur.execute("SELECT b.id,b.status,b.olx_category_id,b.olx_ad_id,p.title,p.available,p.sale_price,a.name AS account_name,a.active AS account_active,a.status AS account_status,j.state AS job_state,j.scheduled_at FROM public.publications b JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id LEFT JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id ORDER BY b.id DESC LIMIT 500")
                 else:
                     cur.execute("SELECT id,name,source_type,active,auto_sync,sync_interval,last_sync_at,(active IS TRUE AND auto_sync IS TRUE AND source_type IN ('xml','yml') AND (last_sync_at IS NULL OR last_sync_at + make_interval(mins=>COALESCE(sync_interval,240)) <= NOW())) AS due FROM public.suppliers ORDER BY id DESC LIMIT 500")
                 rows = cur.fetchall()
