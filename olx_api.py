@@ -148,7 +148,35 @@ def check_category_read(token):
     raise OLXError('Unable to verify OLX categories and attributes')
 
 
-def validate_category(token, payload):
+ATTRIBUTE_NAMES = {
+    'бренд': ('brand', 'виробник'),
+    'колір': ('color', 'цвет'),
+    'розмір': ('size', 'sizes', 'розміри', 'размер'),
+    'сезон': ('season',),
+    'матеріал': ('material', 'материал'),
+    'модель': ('model',),
+}
+
+
+def matching_catalog_option(definition, facts):
+    options = definition.get('values')
+    if not isinstance(options, list):
+        return None
+    label = str(definition.get('label') or definition.get('name') or '').strip().casefold()
+    names = (definition['code'].casefold(), label, *ATTRIBUTE_NAMES.get(label, ()))
+    candidates = {facts[name] for name in names if isinstance(facts.get(name), str) and facts[name]}
+    matches = set()
+    for option in options:
+        if not isinstance(option, dict) or not isinstance(option.get('code'), str):
+            continue
+        code = option['code']
+        labels = {str(option.get(key) or '').strip().casefold() for key in ('code', 'label', 'name')}
+        if code and any(value.strip().casefold() in labels for value in candidates):
+            matches.add(code)
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
+def validate_category(token, payload, catalog_facts=None):
     """Fail closed on non-leaf categories and missing mandatory attributes."""
     cid = payload['category_id']
     selected = category(token, cid)
@@ -162,6 +190,8 @@ def validate_category(token, payload):
     if not isinstance(definitions,list):
         raise OLXError('Invalid category attribute definitions')
     supplied = {a['code']:a for a in payload.get('attributes',[])}
+    facts = {str(key).strip().casefold(): value for key, value in (catalog_facts or {}).items()}
+    inferred = []
     known = set()
     for d in definitions:
         if not isinstance(d,dict) or not isinstance(d.get('code'),str) or not isinstance(d.get('validation'),dict):
@@ -175,6 +205,11 @@ def validate_category(token, payload):
             continue
         attr = supplied.get(code)
         if attr is None:
+            option = matching_catalog_option(d, facts)
+            if option is not None:
+                attr = {'code': code, 'value': option}
+                inferred.append(attr)
+        if attr is None:
             if v.get('required') is True:
                 raise OLXError('Required category attribute missing')
             continue
@@ -185,4 +220,6 @@ def validate_category(token, payload):
             raise OLXError('Multiple values not permitted')
     if set(supplied)-known:
         raise OLXError('Unknown category attribute')
+    if inferred:
+        payload['attributes'] = [*payload.get('attributes', []), *inferred]
     return selected
