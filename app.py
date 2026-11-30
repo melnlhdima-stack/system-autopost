@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 import psycopg2
 import ai_import
 import ai_usage
+import operations
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -698,6 +699,9 @@ def sync_supplier(sid):
         app.logger.error('Import failed: %s',type(e).__name__)
         flash('Помилка імпорту. Перевірте XML та журнал Render.','error')
     return redirect(url_for('suppliers'))
+
+
+operations.register(app, get_db)
 
 
 if __name__ == '__main__':
