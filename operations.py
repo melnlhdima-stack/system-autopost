@@ -4,6 +4,7 @@ from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 import re
 import secrets
 import psycopg2
+import olx_auth
 from psycopg2.extras import RealDictCursor
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 
@@ -140,5 +141,5 @@ def register(app, get_db):
             error = 'Не вдалося прочитати або зберегти дані.'
         return render_template('index.html', page='operations', section=section, heading=PAGES[section],
                                rows=rows, accounts=accounts, products=products, suppliers=suppliers,
-                               preview=preview, error=error, csrf=session['csrf']), (503 if error else 200)
+                               preview=preview, error=error, csrf=session['csrf'], oauth_ready=olx_auth.configured()), (503 if error else 200)
     app.register_blueprint(bp)
