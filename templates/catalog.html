@@ -37,7 +37,7 @@
             <option value="unknown" {% if filters.availability == 'unknown' %}selected{% endif %}>Не зазначено</option>
         </select>
     </label>
-    <div class="form-actions"><button>Застосувати</button><a href="{{ url_for('products') }}">Скинути</a></div>
+    <div class="form-actions"><button>Застосувати</button><button formaction="{{ url_for('prom_catalog') }}">Завантажити XML для Prom.ua</button><a href="{{ url_for('products') }}">Скинути</a></div>
 </form>
 {% if db_error %}
 <div class="error" role="alert">Помилка читання каталогу.</div>
@@ -115,6 +115,7 @@
 <div class="toolbar">
     <h1>{{ product.title }}</h1>
     <a class="btn" href="{{ url_for('product_form', product_id=product.id) }}">Редагувати</a>
+    <a href="{{ url_for('prom_product', product_id=product.id) }}">Завантажити XML для Prom.ua</a>
 </div>
 <section class="card">
     <h2>Дані товару</h2>

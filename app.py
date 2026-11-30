@@ -12,6 +12,7 @@ import ai_usage
 import operations
 import olx_auth
 import supplier_sync
+import prom_export
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -164,8 +165,10 @@ def product_photo_url(value):
 app.jinja_env.filters['product_photo_url'] = product_photo_url
 
 
+@app.get('/products/prom.xml', endpoint='prom_catalog')
 @app.get('/products')
 def products():
+    exporting = request.endpoint == 'prom_catalog'
     session.setdefault('csrf', secrets.token_hex(32))
     q = request.args.get('q', '').strip()[:200]
     supplier = request.args.get('supplier', '')
@@ -197,6 +200,14 @@ def products():
     total, pages, db_error = 0, 1, False
     try:
         with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if exporting:
+                cur.execute(
+                    'SELECT p.id, p.title, p.sku, p.category, p.brand, p.description, p.sale_price, '
+                    'p.currency, p.quantity, p.available, p.images, p.attributes, p.external_id FROM products p'
+                    + where + ' ORDER BY p.id LIMIT %s',
+                    params + [prom_export.MAX_PRODUCTS + 1],
+                )
+                return prom_download(cur.fetchall())
             cur.execute('SELECT id, name FROM suppliers ORDER BY name, id')
             suppliers = cur.fetchall()
             cur.execute("SELECT DISTINCT category FROM products WHERE category <> '' ORDER BY category")
@@ -219,6 +230,8 @@ def products():
     except RuntimeError:
         app.logger.error('Catalog database is not configured')
         db_error = True
+    if exporting:
+        abort(503, description='Не вдалося прочитати каталог для Prom.ua.')
     return render_template(
         'index.html', page='products', products=rows, suppliers=suppliers, categories=categories,
         filters=dict(q=q, supplier=supplier, category=category, availability=availability),
@@ -277,6 +290,28 @@ def validate_product(fields, photos_changed):
         catalog_price(fields['sale_price']) if fields['sale_price'] else None,
         int(quantity) if quantity else None, fields['available'], Json(images) if photos_changed else None,
     )
+
+
+def prom_download(products):
+    if not products:
+        abort(404, description='Немає товарів для експорту.')
+    if len(products) > prom_export.MAX_PRODUCTS:
+        abort(422, description='Звузьте фільтри до 1000 товарів на файл.')
+    try:
+        payload = prom_export.build_feed(products)
+    except ValueError as exc:
+        abort(422, description=str(exc))
+    return Response(payload, mimetype='application/xml',
+                    headers={'Content-Disposition': 'attachment; filename="prom-products.xml"'})
+
+
+@app.get('/products/<int:product_id>/prom.xml')
+def prom_product(product_id):
+    try:
+        return prom_download([read_product(product_id)])
+    except (psycopg2.Error, RuntimeError):
+        app.logger.exception('Prom export database query failed')
+        abort(503, description='Не вдалося прочитати товар для Prom.ua.')
 
 
 @app.get('/products/<int:product_id>')
