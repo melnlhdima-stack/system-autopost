@@ -244,7 +244,7 @@ def main():
             assert cur.fetchone() == ('101',)
             cur.execute("UPDATE publications SET olx_category_id='100' WHERE product_id=1")
             conn.commit()
-    fixture_feed = b'<yml_catalog><shop><offers><offer id="feed-1" available="true"><name>Feed item</name><price>100</price><currencyId>UAH</currencyId></offer></offers></shop></yml_catalog>'
+    fixture_feed = b'<yml_catalog><shop><offers><offer id="feed-1" available="true"><name>Feed item</name><picture>https://example.org/supplier.png</picture><price>100</price><currencyId>UAH</currencyId></offer></offers></shop></yml_catalog>'
     updated_feed = fixture_feed.replace(b'>100<', b'>200<').replace(b'available="true"', b'available="false"')
     with closing(psycopg2.connect(**db)) as conn, conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO suppliers (name,feed_url,source_type,active,auto_sync,sync_interval,markup_type,markup_percent)
