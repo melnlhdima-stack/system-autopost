@@ -8,6 +8,7 @@ from cryptography.fernet import Fernet
 import os
 from pathlib import Path
 import sys
+from xml.etree.ElementTree import fromstring
 from threading import Event, Thread
 from unittest.mock import patch
 
@@ -395,6 +396,27 @@ def main():
         with closing(factory()) as lock, lock.cursor() as cur:
             cur.execute("SELECT pg_advisory_lock(hashtextextended('system-autopost:cycle',0))")
             assert scheduler.run_cycle(factory)=={'status':'busy'}
+    with patch.object(app, 'get_db', side_effect=factory):
+        c = client()
+        assert c.get('/prom').status_code == 401
+        workspace = c.get('/prom', headers=credentials)
+        assert workspace.status_code == 200
+        for path in (b'/suppliers', b'/ai-import', b'/products'):
+            assert b'href="' + path + b'"' in workspace.data
+        assert c.get('/products/prom.xml').status_code == 401
+        response = c.get(f'/products/prom.xml?supplier={sid}', headers=credentials)
+        assert response.status_code == 200 and response.mimetype == 'application/xml'
+        offer = fromstring(response.data).find('./shop/offers/offer')
+        assert offer.attrib['available'] == 'false' and offer.findtext('price') == '260.00'
+        assert offer.findtext('name') == 'Local SEO'
+        response = c.get('/products/1/prom.xml?portal_category_id=123', headers=credentials)
+        assert b'<!DOCTYPE yml_catalog SYSTEM' in response.data
+        offer = fromstring(response.data).find('./shop/offers/offer')
+        assert offer.attrib['id'] == '1' and offer.findtext('picture') == 'https://example.org/photo.jpg'
+        assert offer.findtext('portal_category_id') == '123'
+        assert c.get('/products/1/prom.xml?portal_category_id=-1', headers=credentials).status_code == 422
+        assert c.get('/products/999999/prom.xml', headers=credentials).status_code == 404
+    print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')
     print('OLX maintenance integration passed: price, deactivate, no reactivation, disabled mode, ambiguous write')
     print('OLX status reconciliation passed: read-only payment/expiry and ambiguous submission recovery')
