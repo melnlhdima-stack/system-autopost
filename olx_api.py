@@ -1,0 +1,111 @@
+"""OLX Ukraine Partner API transport; callers must securely store user tokens.
+
+No paid features, advert writes, or automatic retries are provided here.
+"""
+import json
+import re
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urlsplit
+from urllib.request import Request, build_opener, HTTPRedirectHandler
+
+BASE = 'https://www.olx.ua'
+TOKEN_URL = BASE + '/api/open/oauth/token'
+AUTH_URL = BASE + '/oauth/authorize'
+SCOPE = 'v2 read write'
+MAX_RESPONSE = 2 * 1024 * 1024
+
+class OLXError(Exception):
+    pass
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def callback_uri(value):
+    try:
+        u = urlsplit(value)
+        if (u.scheme == 'https' and u.hostname and u.username is None and u.password is None
+                and u.port in (None, 443) and not u.query and not u.fragment
+                and u.path == '/auth/olx/callback'):
+            return value
+    except ValueError:
+        pass
+    raise ValueError('Invalid configured OLX callback URI')
+
+def authorization_url(client_id, redirect_uri, state):
+    if not client_id or not re.fullmatch(r'[A-Za-z0-9_-]{32,128}', state):
+        raise ValueError('Missing client ID or invalid OAuth state')
+    return AUTH_URL + '?' + urlencode(dict(client_id=client_id, response_type='code',
+        state=state, scope=SCOPE, redirect_uri=callback_uri(redirect_uri)))
+
+def request_json(url, method='GET', payload=None, token=None):
+    if urlsplit(url).netloc != 'www.olx.ua' or urlsplit(url).scheme != 'https':
+        raise ValueError('Unexpected OLX API origin')
+    headers = {'Accept': 'application/json', 'Version': '2.0'}
+    if token:
+        if not isinstance(token, str) or not re.fullmatch(r'[!-~]{1,4096}', token):
+            raise ValueError('Invalid bearer token')
+        headers['Authorization'] = 'Bearer ' + token
+    body = None
+    if payload is not None:
+        headers['Content-Type'] = 'application/json'
+        body = json.dumps(payload).encode()
+    req = Request(url, data=body, headers=headers, method=method)
+    try:
+        with build_opener(NoRedirect()).open(req, timeout=15) as response:
+            data = response.read(MAX_RESPONSE + 1)
+        if len(data) > MAX_RESPONSE:
+            raise OLXError('OLX response exceeds size limit')
+        return json.loads(data)
+    except HTTPError as exc:
+        code = exc.code
+        exc.close()
+        raise OLXError(f'OLX HTTP {code}') from None
+    except (URLError, OSError, ValueError):
+        raise OLXError('OLX connection or response failed') from None
+
+def exchange_code(client_id, client_secret, redirect_uri, code):
+    if not all((client_id, client_secret, code)) or len(code) > 4096:
+        raise ValueError('Missing OAuth configuration or code')
+    return validate_tokens(request_json(TOKEN_URL, 'POST', dict(
+        grant_type='authorization_code', client_id=client_id,
+        client_secret=client_secret, code=code, scope=SCOPE,
+        redirect_uri=callback_uri(redirect_uri))))
+
+def refresh(client_id, client_secret, refresh_token):
+    if not all((client_id, client_secret, refresh_token)):
+        raise ValueError('Missing refresh configuration')
+    return validate_tokens(request_json(TOKEN_URL, 'POST', dict(
+        grant_type='refresh_token', client_id=client_id,
+        client_secret=client_secret, refresh_token=refresh_token)))
+
+def validate_tokens(data):
+    if not isinstance(data, dict):
+        raise OLXError('Invalid OAuth response')
+    if (str(data.get('token_type', '')).lower() != 'bearer'
+            or not {'v2','read','write'} <= set(str(data.get('scope', '')).split())
+            or type(data.get('expires_in')) is not int or not 0 < data['expires_in'] <= 2678400
+            or any(not isinstance(data.get(k), str) or not re.fullmatch(r'[!-~]{1,4096}', data[k])
+                   for k in ('access_token','refresh_token'))):
+        raise OLXError('Invalid or insufficient OAuth response')
+    return {k: data[k] for k in ('access_token','refresh_token','expires_in','scope')}
+
+def user_identity(token):
+    data = request_json(BASE + '/api/partner/users/me', token=token)
+    if not isinstance(data, dict):
+        raise OLXError('Invalid OLX identity')
+    user = data.get('data', data)
+    if not isinstance(user, dict) or type(user.get('id')) is not int or user['id'] <= 0:
+        raise OLXError('Invalid OLX identity')
+    return user['id']
+
+def categories(token, parent_id=None):
+    if parent_id is not None and (type(parent_id) is not int or parent_id <= 0):
+        raise ValueError('Invalid category ID')
+    query = '?' + urlencode({'parent_id': parent_id}) if parent_id is not None else ''
+    return request_json(BASE + '/api/partner/categories' + query, token=token)
+
+def category_attributes(token, category_id):
+    if type(category_id) is not int or category_id <= 0:
+        raise ValueError('Invalid category ID')
+    return request_json(BASE + f'/api/partner/categories/{category_id}/attributes', token=token)
