@@ -493,6 +493,36 @@ def main():
             assert b'Direct feed' in c.get('/prom', headers=credentials).data
             assert c.post('/prom', headers=credentials, data=form).status_code == 303
             assert c.get(path).status_code == 200 and create.await_count == 4
+            prices_path = f'/prom/feeds/{sid}/prices'
+            assert c.get(prices_path).status_code == 401
+            assert c.get(prices_path, headers=credentials).status_code == 200
+            def set_price(action, **values):
+                return c.post(prices_path, headers=credentials,
+                              data=dict(csrf='fixture-csrf', action=action, **values))
+
+            assert set_price('markup', markup_percent='25', markup_fixed='10').status_code == 303
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.findtext('price') == '135.00'
+            assert set_price('product', product_id=str(supplied['id']), price='199.99').status_code == 303
+            replacement_price = fixture_feed.replace(b'>100<', b'>300<')
+            app.supplier_sync.sync_one(factory, lambda _: replacement_price, app.parse_feed, sid)
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.findtext('price') == '199.99'
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute("""INSERT INTO public.products (title,external_id,currency,available,sale_price)
+                           VALUES ('Товар зі скриншота','ai-prom-fixture','UAH',true,500) RETURNING id""")
+                screenshot_id = cur.fetchone()[0]
+            assert set_price('product', product_id=str(screenshot_id), price='550').status_code == 303
+            with closing(factory()) as conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+                cur.execute(app.prom_supplier_feeds.PRODUCTS + ' AND p.id=%s AND f.supplier_id=%s',
+                            (screenshot_id, sid))
+                screenshot = cur.fetchone()
+            assert screenshot['sale_price'] == 550 and screenshot['prom_ai'] is None
+            await app.prom_supplier_feeds.enrich_pending(factory, [screenshot], config['client'])
+            offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+            screenshot_offer = next(offer for offer in offers if offer.get('id') == str(screenshot_id))
+            assert screenshot_offer.findtext('price') == '550.00'
+
 
     asyncio.run(verify_prom_enrichment())
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')

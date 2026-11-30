@@ -226,6 +226,66 @@ def prom_workspace():
     return render_template('index.html', page='prom', feed_suppliers=suppliers, csrf=session['csrf'])
 
 
+@app.route('/prom/feeds/<int:supplier_id>/prices', methods=['GET', 'POST'])
+def prom_prices(supplier_id):
+    session.setdefault('csrf', secrets.token_hex(32))
+    page = min(10000, max(1, request.args.get('p', 1, type=int)))
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT f.markup_percent,f.markup_fixed,s.name
+                FROM autopost_ai.prom_supplier_feeds f JOIN public.suppliers s ON s.id=f.supplier_id
+                WHERE f.supplier_id=%s AND s.active IS TRUE""", (supplier_id,))
+            feed = cur.fetchone()
+            if not feed:
+                abort(404)
+            if request.method == 'POST':
+                action = request.form.get('action')
+                if action == 'markup':
+                    raw_percent = request.form.get('markup_percent', '').strip()
+                    percent = operations.number(raw_percent, '10000') if raw_percent else None
+                    fixed = operations.number(request.form.get('markup_fixed') or '0')
+                    if percent is None and fixed:
+                        raise ValueError('Вкажіть відсоток націнки. Для фіксованої суми введіть 0%.')
+                    cur.execute("""UPDATE autopost_ai.prom_supplier_feeds SET markup_percent=%s,markup_fixed=%s
+                                   WHERE supplier_id=%s""", (percent, fixed, supplier_id))
+                elif action == 'product':
+                    product_id = operations.positive_id(request.form.get('product_id'))
+                    raw_price = request.form.get('price', '').strip()
+                    price = operations.number(raw_price) if raw_price else None
+                    if price is not None and price <= 0:
+                        raise ValueError('Ціна має бути більшою за нуль.')
+                    cur.execute("""SELECT 1 FROM public.products WHERE id=%s AND currency='UAH'
+                              AND (supplier_id=%s OR external_id LIKE 'ai-%%') FOR UPDATE""",
+                                (product_id, supplier_id))
+                    if not cur.fetchone():
+                        raise ValueError('Оберіть товар цього постачальника або товар зі скриншота.')
+                    cur.execute("""INSERT INTO autopost_ai.prom_feed_products (supplier_id,product_id,price)
+                                   VALUES (%s,%s,%s) ON CONFLICT (supplier_id,product_id)
+                                   DO UPDATE SET price=EXCLUDED.price""", (supplier_id, product_id, price))
+                else:
+                    abort(400)
+                flash('Зміни для фіда Prom.ua збережено.', 'ok')
+                return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
+            cur.execute(prom_supplier_feeds.PRODUCTS + ' AND f.supplier_id=%s ORDER BY p.id LIMIT 51 OFFSET %s',
+                        (supplier_id, (page-1)*50))
+            rows = cur.fetchall()
+            cur.execute("""SELECT p.id,p.title FROM public.products p
+                WHERE p.external_id LIKE 'ai-%%' AND p.currency='UAH'
+                AND NOT EXISTS (SELECT 1 FROM autopost_ai.prom_feed_products o
+                                WHERE o.supplier_id=%s AND o.product_id=p.id)
+                ORDER BY p.id DESC LIMIT 100""", (supplier_id,))
+            screenshots = cur.fetchall()
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
+    except (psycopg2.Error, RuntimeError) as exc:
+        app.logger.warning('Prom prices unavailable: %s', type(exc).__name__)
+        abort(503)
+    return render_template('index.html', page='prom-prices', feed=feed, supplier_id=supplier_id,
+                           products=rows[:50], screenshots=screenshots, page_no=page,
+                           has_next=len(rows)>50, csrf=session['csrf'])
+
+
 @app.get('/prom/feeds/<token>.xml')
 def prom_supplier_feed(token):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
@@ -665,6 +725,7 @@ def delete_product(product_id):
             if cur.fetchone() is not None:
                 flash('Товар має пов’язані публікації. Видалення скасовано.', 'error')
                 return redirect(url_for('product_detail', product_id=product_id))
+            cur.execute('DELETE FROM autopost_ai.prom_feed_products WHERE product_id = %s', (product_id,))
             cur.execute('DELETE FROM public.products WHERE id = %s', (product_id,))
     except psycopg2.IntegrityError:
         flash('Товар має пов’язані записи. Видалення скасовано.', 'error')

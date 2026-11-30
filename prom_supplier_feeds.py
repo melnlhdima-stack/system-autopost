@@ -10,16 +10,28 @@ from prom_export import build_feed
 from prom_import_builder import enrich_product_with_ai
 
 PRODUCTS = """
-    SELECT p.id,p.sku,p.title,p.description,p.brand,p.category,p.sale_price,p.currency,
+    SELECT p.id,p.sku,p.title,p.description,p.brand,p.category,price.sale_price,p.currency,
            p.quantity,p.available,p.images,p.attributes,p.external_id,
-           f.supplier_id,f.default_brand,s.name AS supplier_name,c.payload AS prom_ai
+           f.supplier_id,f.default_brand,s.name AS supplier_name,c.payload AS prom_ai,
+           p.purchase_price,p.sale_price AS catalog_price,o.price AS manual_price,
+           (p.external_id LIKE 'ai-%%') AS screenshot
     FROM autopost_ai.prom_supplier_feeds f
     JOIN public.suppliers s ON s.id=f.supplier_id
-    JOIN public.products p ON p.supplier_id=f.supplier_id
+    JOIN LATERAL (
+      SELECT p.* FROM public.products p WHERE p.supplier_id=f.supplier_id AND COALESCE(p.external_id,'') NOT LIKE 'ai-%%'
+      UNION ALL
+      SELECT p.* FROM autopost_ai.prom_feed_products attached JOIN public.products p ON p.id=attached.product_id
+      WHERE attached.supplier_id=f.supplier_id AND p.external_id LIKE 'ai-%%'
+    ) p ON true
+    LEFT JOIN autopost_ai.prom_feed_products o ON o.supplier_id=f.supplier_id AND o.product_id=p.id
+    CROSS JOIN LATERAL (SELECT COALESCE(o.price,
+        CASE WHEN f.markup_percent IS NOT NULL AND p.purchase_price > 0 AND COALESCE(p.external_id,'') NOT LIKE 'ai-%%'
+             THEN round(p.purchase_price * (1 + f.markup_percent / 100) + f.markup_fixed, 2)
+             ELSE p.sale_price END) AS sale_price) price
     LEFT JOIN autopost_ai.ai_enriched_products c
       ON c.store_id='prom-feed:' || f.supplier_id::text
      AND c.sku=COALESCE(NULLIF(btrim(p.sku),''),'catalog:' || p.id::text)
-    WHERE s.active IS TRUE AND p.currency='UAH' AND p.sale_price>0
+    WHERE s.active IS TRUE AND p.currency='UAH'
 """
 
 
@@ -28,7 +40,7 @@ def read_feed(get_db, token):
         cur.execute("SELECT 1 FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
         if not cur.fetchone():
             return None
-        cur.execute(PRODUCTS + " AND f.token=%s AND c.payload IS NOT NULL ORDER BY p.id", (token,))
+        cur.execute(PRODUCTS + " AND f.token=%s AND c.payload IS NOT NULL AND price.sale_price>0 ORDER BY p.id", (token,))
         products = cur.fetchall()
     # An unfinished first import must not look like an empty supplier snapshot.
     return build_feed(products) if products else b''
@@ -55,7 +67,7 @@ def run_pending(get_db, limit=100):
     if os.getenv('PROM_FEED_AI_ENABLED') != '1':
         return []
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(PRODUCTS + " AND c.payload IS NULL ORDER BY p.id LIMIT %s", (limit,))
+        cur.execute(PRODUCTS + " AND c.payload IS NULL AND price.sale_price>0 ORDER BY p.id LIMIT %s", (limit,))
         products = cur.fetchall()
     if not products:
         return []

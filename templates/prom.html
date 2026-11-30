@@ -1,4 +1,5 @@
 <h1>Prom.ua</h1>
+{% for category,message in get_flashed_messages(with_categories=true) %}<div class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</div>{% endfor %}
 <section class="card">
     <h2>Додати товари до каталогу</h2>
     <p><a href="{{ url_for('suppliers') }}">Імпортувати XML/YML за посиланням постачальника</a></p>
@@ -40,10 +41,11 @@
         <button>{{ 'Зберегти налаштування' if supplier.token else 'Створити посилання' }}</button>
     </form>
     {% if supplier.token %}
+    <p><a href="{{ url_for('prom_prices', supplier_id=supplier.id) }}">Ціни й товари фіда</a></p>
     <label>URL для імпорту в Prom.ua
         <input type="url" readonly value="{{ url_for('prom_supplier_feed', token=supplier.token, _external=True, _scheme='https') }}">
     </label>
-    <p>Готово до експорту: {{ supplier.ready }}. Останній успішний імпорт: {{ supplier.last_sync_at or 'ще не запускався' }}.</p>
+    <p>Готові товари постачальника: {{ supplier.ready }}. Останній успішний імпорт: {{ supplier.last_sync_at or 'ще не запускався' }}.</p>
     {% endif %}
     {% else %}
     {% if not feed_error %}<p>Додай активного XML/YML-постачальника, щоб створити посилання.</p>{% endif %}

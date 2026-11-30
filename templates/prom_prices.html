@@ -1,0 +1,54 @@
+<h1>Ціни й товари Prom.ua</h1>
+<p><a href="{{ url_for('prom_workspace') }}">До фідів Prom.ua</a></p>
+<h2>{{ feed.name }}</h2>
+{% for category,message in get_flashed_messages(with_categories=true) %}
+<div class="{{ 'status' if category=='ok' else 'error' }}" role="status">{{ message }}</div>
+{% endfor %}
+<form class="card" method="post">
+    <h3>Націнка для товарів постачальника</h3>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="action" value="markup">
+    <label>Націнка, % <input type="number" name="markup_percent" min="0" max="10000" step=".01"
+        value="{{ feed.markup_percent if feed.markup_percent is not none else '' }}"></label>
+    <label>Додати, грн <input type="number" name="markup_fixed" min="0" max="99999999.99" step=".01" value="{{ feed.markup_fixed }}"></label>
+    <p>Націнка рахується від закупівельної ціни. Порожній відсоток використовує ціну каталогу. Ручна ціна товару має пріоритет.</p>
+    <button>Зберегти націнку</button>
+</form>
+<section class="card">
+    <h3>Додати товар зі скриншота</h3>
+    <p><a href="{{ url_for('ai_draft') }}">Створити товар зі скриншотів</a></p>
+    {% if screenshots %}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="product">
+        <label>Товар <select name="product_id" required>
+            {% for product in screenshots %}<option value="{{ product.id }}">{{ product.title }} · №{{ product.id }}</option>{% endfor %}
+        </select></label>
+        <label>Ціна для Prom.ua, грн <input type="number" name="price" min=".01" max="99999999.99" step=".01" placeholder="Ціна з картки товару"></label>
+        <button>Додати до фіда</button>
+    </form>
+    {% endif %}
+</section>
+<section class="card scroll">
+    <h3>Товари фіда</h3>
+    <table><thead><tr><th>Товар</th><th>Закупівля</th><th>Ціна у фіді</th><th>Ручна ціна</th></tr></thead>
+    <tbody>
+    {% for product in products %}
+    <tr>
+        <td>{{ product.title }}{% if not product.prom_ai %}<p>Очікує ШІ-обробки</p>{% endif %}</td>
+        <td>{{ product.purchase_price if product.purchase_price is not none else '—' }}</td>
+        <td>{{ product.sale_price if product.sale_price is not none else '—' }}</td>
+        <td><form method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="action" value="product">
+            <input type="hidden" name="product_id" value="{{ product.id }}">
+            <input aria-label="Ручна ціна в гривнях" type="number" name="price" min=".01" max="99999999.99" step=".01"
+                value="{{ product.manual_price if product.manual_price is not none else '' }}" placeholder="Автоматично">
+            <button>Зберегти ціну</button>
+        </form></td>
+    </tr>
+    {% else %}<tr><td colspan="4">Поки немає товарів.</td></tr>{% endfor %}
+    </tbody></table>
+    {% if page_no > 1 %}<a href="{{ url_for('prom_prices', supplier_id=supplier_id, p=page_no-1) }}">Попередня сторінка</a>{% endif %}
+    {% if has_next %}<a href="{{ url_for('prom_prices', supplier_id=supplier_id, p=page_no+1) }}">Наступна сторінка</a>{% endif %}
+</section>
