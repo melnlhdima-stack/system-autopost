@@ -38,12 +38,25 @@ class ReleaseTests(unittest.TestCase):
     @patch.object(release.psycopg2, 'connect')
     def test_session_pooler_parses_documented_format(self, connect, apply):
         ref = 'b' * 20
-        dsn = (f'postgresql://postgres.{ref}:synthetic%40p%23%2F%25'
-               '@AWS-0-EU-CENTRAL-1.POOLER.SUPABASE.COM.:5432/postgres?sslmode=require')
+        dsn = (f'postgresql://postgres.{ref}:synthetic%40p%23%2F%25%3A%2B%3F'
+               '@aws-1-eu-central-1.pooler.supabase.com:5432/postgres?sslmode=require')
+        self.assertEqual(release.parse_dsn(dsn)['password'], 'synthetic@p#/%:+?')
         release.migrate(dsn, ref, True)
-        connect.assert_called_once_with(dsn, host='aws-0-eu-central-1.pooler.supabase.com',
+        connect.assert_called_once_with(dsn, host='aws-1-eu-central-1.pooler.supabase.com',
                                         sslmode='require', connect_timeout=10, gssencmode='disable')
         apply.assert_called_once_with(connect.return_value, True)
+
+    @patch.object(release.psycopg2, 'connect')
+    def test_raw_password_delimiters_fail_before_connect_without_leaking(self, connect):
+        ref = 'b' * 20
+        for password in ('synthetic@password', 'synthetic#password'):
+            with self.assertRaisesRegex(release.ReleaseCheckError, 'unescaped delimiter') as failure:
+                release.migrate(
+                    f'postgresql://postgres.{ref}:{password}@aws-1-eu-central-1.pooler.supabase.com:5432/postgres',
+                    ref, True,
+                )
+            self.assertNotIn(password, str(failure.exception))
+        connect.assert_not_called()
 
     @patch.object(release.psycopg2, 'connect')
     def test_wrong_missing_and_spoofed_pooler_refs_fail_closed(self, connect):

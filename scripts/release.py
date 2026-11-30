@@ -138,10 +138,19 @@ def database_route(params, project_ref):
         require(tenant == project_ref,
                 'Session pooler username project ref does not match SUPABASE_PROJECT_REF')
         return host, 'session pooler'
-    raise ReleaseCheckError('Unrecognized Supabase host. Use the Session pooler URI copied from Supabase Connect.')
+    require(host, 'Database URI has no explicit host. Copy the Session pooler URI from Supabase Connect.')
+    require(',' not in host, 'Database URI must use one approved Supabase host.')
+    raise ReleaseCheckError('Unrecognized Supabase host after parsing. Check the copied Session pooler host and that the password is URL-encoded.')
 
 
 def migrate(dsn, project_ref, staging):
+    dsn = dsn.strip()
+    scheme, separator, remainder = dsn.partition('://')
+    if separator and scheme in ('postgresql', 'postgres'):
+        authority = re.split(r'[/#?]', remainder, maxsplit=1)[0]
+        # libpq accepts some raw delimiters and can mistake part of the password for the host.
+        require(authority.count('@') <= 1 and '#' not in remainder,
+                'The database URI contains an unescaped delimiter. URL-encode special characters in the password.')
     try:
         params = parse_dsn(dsn)
     except psycopg2.ProgrammingError:
