@@ -66,18 +66,29 @@ def listing_description(description, facts):
     return (SHIPPING_INTRO + '\n\n' + '\n'.join(sections))[:9000].rstrip()
 
 
+def catalog_facts(row):
+    attributes = row.get('product_attributes')
+    facts = dict(attributes) if isinstance(attributes, dict) else {}
+    if row.get('brand'):
+        facts.setdefault('brand', row['brand'])
+    return facts
+
+
+def listing_title(raw):
+    title = (raw or '').strip()
+    if len(title) <= 150:
+        return title
+    prefix = title[:150]
+    if not title[150].isspace() and not prefix[-1].isspace() and ' ' in prefix:
+        prefix = prefix.rsplit(' ', 1)[0]
+    return prefix.rstrip()
+
+
 def build_payload(row, form, external_id):
     if row['available'] is not True or row['currency'] != 'UAH':
         raise ValueError('Товар має бути в наявності та в UAH.')
-    title = (row['title'] or '').strip()
-    if len(title) > 150:
-        prefix = title[:150]
-        title = (prefix.rsplit(' ', 1)[0] if title[150] != ' ' and ' ' in prefix else prefix).rstrip()
-    facts = row.get('product_attributes')
-    facts = dict(facts) if isinstance(facts, dict) else {}
-    if row.get('brand'):
-        facts.setdefault('brand', row['brand'])
-    description = listing_description(row['description'], facts)
+    title = listing_title(row['title'])
+    description = listing_description(row['description'], catalog_facts(row))
     if not 16 <= len(title) <= 150 or not 80 <= len(description) <= 9000:
         raise ValueError('OLX: назва 16–150 символів, опис 80–9000 символів.')
     for value in (title, description):
@@ -147,10 +158,7 @@ def enqueue(cur, publication_id, form):
         raise ValueError('Вкажіть час ISO 8601 з часовим поясом (до 90 днів).')
     external_id=existing['external_id'] if existing else 'autopost-'+secrets.token_hex(16)
     payload=build_payload(row,form,external_id)
-    facts = row.get('product_attributes')
-    payload['_catalog_facts'] = dict(facts) if isinstance(facts, dict) else {}
-    if row.get('brand'):
-        payload['_catalog_facts'].setdefault('brand', row['brand'])
+    payload['_catalog_facts'] = catalog_facts(row)
     if existing:
         cur.execute("""UPDATE autopost_ai.olx_publish_jobs SET payload=%s,scheduled_at=%s,
             state='queued',updated_at=now() WHERE publication_id=%s AND state='cancelled'""",
@@ -197,6 +205,7 @@ def claim(get_db):
     with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT j.publication_id,j.payload,j.external_id,b.account_id,b.olx_ad_id,
             b.status,b.olx_category_id,p.title,p.description,p.images,p.available,p.currency,p.sale_price,
+            p.brand,p.attributes AS product_attributes,
             a.active,a.status AS account_status,c.external_user_id,c.encrypted_tokens
             FROM autopost_ai.olx_publish_jobs j JOIN public.publications b ON b.id=j.publication_id
             JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id
@@ -208,10 +217,22 @@ def claim(get_db):
         if not row:
             return None
         payload=row['payload']
-        valid=(row['available'] is True and row['currency']=='UAH' and not row['olx_ad_id']
+        title = (row['title'] or '').strip()
+        description = (row['description'] or '').strip()
+        facts_match = True
+        if '_catalog_facts' in payload:
+            facts = catalog_facts(row)
+            facts_match = payload['_catalog_facts'] == facts
+            if facts_match:
+                title = listing_title(title)
+                try:
+                    description = listing_description(description, facts)
+                except ValueError:
+                    facts_match = False
+        valid=(facts_match and row['available'] is True and row['currency']=='UAH' and not row['olx_ad_id']
                and row['sale_price'] is not None and Decimal(str(payload['price']['value']))==row['sale_price']
-               and payload['title']==(row['title'] or '').strip()
-               and payload['description']==(row['description'] or '').strip()
+               and payload['title']==title
+               and payload['description']==description
                and payload['category_id']==int(row['olx_category_id'])
                and payload['images']==[dict(url=u) for u in (row['images'] or [])])
         state='sending' if valid else 'review'
