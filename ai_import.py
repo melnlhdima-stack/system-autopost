@@ -38,8 +38,12 @@ Do not infer a quantity. Report availability only from an explicit stock or avai
 statement. Only identify a supplier if its name is visible and its role is clear.
 Return source_title as displayed. For title and description, write clear Ukrainian
 commercial copy from the visible facts, without hype, claims, contact information or URLs.
-When the product cannot be identified, leave title and description null. Keep description
-under 1500 characters. Preserve model and article identifiers verbatim.
+When the product cannot be identified, leave title and description null. Aim for a relevant title up to
+150 characters, using the item type and confirmed distinguishing features. Write a
+detailed product description up to 4000 characters, using distinct paragraphs and
+covering visible construction, fit, features, sizes, materials and care where shown.
+Use characteristics for clearly labeled details that have no dedicated field.
+Preserve model and article identifiers verbatim.
 """
 
 
@@ -109,7 +113,7 @@ def analyze_images(images, model=None):
     payload = {
         'model': model or os.getenv('OPENAI_MODEL', 'gpt-4.1-mini'), 'store': False,
         'instructions': INSTRUCTIONS, 'input': [{'role': 'user', 'content': content}],
-        'max_output_tokens': 2400,
+        'max_output_tokens': 4500,
         'text': {'format': {
             'type': 'json_schema', 'name': 'product_draft', 'strict': True,
             'schema': {'type': 'object', 'properties': properties, 'required': list(properties),

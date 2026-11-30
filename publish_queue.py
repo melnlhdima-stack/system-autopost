@@ -42,11 +42,42 @@ def photo(url):
     except (ValueError, TypeError, AttributeError):
         return False
 
+SHIPPING_INTRO = (
+    'Відправка накладним платежем без передоплати\n'
+    'Відправка в день замовлення'
+)
+DESCRIPTION_ATTRIBUTES = {
+    'brand': 'Бренд', 'model': 'Модель', 'color': 'Колір', 'sizes': 'Розміри', 'season': 'Сезон',
+    'material': 'Матеріал', 'characteristics': 'Характеристики',
+}
+
+
+def listing_description(description, facts):
+    body = (description or '').strip()
+    if body.startswith(SHIPPING_INTRO):
+        body = body[len(SHIPPING_INTRO):].strip()
+    sections = [body] if body else []
+    for key, label in DESCRIPTION_ATTRIBUTES.items():
+        value = facts.get(key) or facts.get(label)
+        if isinstance(value, str) and value.strip() and value.strip().casefold() not in body.casefold():
+            sections.append(f'{label}: {value.strip()}')
+    if not sections:
+        raise ValueError('Додайте опис або характеристики товару.')
+    return (SHIPPING_INTRO + '\n\n' + '\n'.join(sections))[:9000].rstrip()
+
+
 def build_payload(row, form, external_id):
     if row['available'] is not True or row['currency'] != 'UAH':
         raise ValueError('Товар має бути в наявності та в UAH.')
     title = (row['title'] or '').strip()
-    description = (row['description'] or '').strip()
+    if len(title) > 150:
+        prefix = title[:150]
+        title = (prefix.rsplit(' ', 1)[0] if title[150] != ' ' and ' ' in prefix else prefix).rstrip()
+    facts = row.get('product_attributes')
+    facts = dict(facts) if isinstance(facts, dict) else {}
+    if row.get('brand'):
+        facts.setdefault('brand', row['brand'])
+    description = listing_description(row['description'], facts)
     if not 16 <= len(title) <= 150 or not 80 <= len(description) <= 9000:
         raise ValueError('OLX: назва 16–150 символів, опис 80–9000 символів.')
     for value in (title, description):
@@ -94,7 +125,7 @@ def enqueue(cur, publication_id, form):
     if form.get('confirm')!='yes':
         raise ValueError('Підтвердьте зміст оголошення та право продавати товар.')
     cur.execute("""SELECT b.id,b.status,b.olx_ad_id,b.olx_category_id,p.title,p.description,p.images,
-        p.sale_price,p.available,p.currency,a.active AS account_active,a.status AS account_status
+        p.sale_price,p.available,p.currency,p.brand,p.attributes AS product_attributes,a.active AS account_active,a.status AS account_status
         FROM public.publications b JOIN public.products p ON p.id=b.product_id
         JOIN public.olx_accounts a ON a.id=b.account_id
         WHERE b.id=%s FOR UPDATE OF b,p,a""",(publication_id,))
@@ -116,6 +147,10 @@ def enqueue(cur, publication_id, form):
         raise ValueError('Вкажіть час ISO 8601 з часовим поясом (до 90 днів).')
     external_id=existing['external_id'] if existing else 'autopost-'+secrets.token_hex(16)
     payload=build_payload(row,form,external_id)
+    facts = row.get('product_attributes')
+    payload['_catalog_facts'] = dict(facts) if isinstance(facts, dict) else {}
+    if row.get('brand'):
+        payload['_catalog_facts'].setdefault('brand', row['brand'])
     if existing:
         cur.execute("""UPDATE autopost_ai.olx_publish_jobs SET payload=%s,scheduled_at=%s,
             state='queued',updated_at=now() WHERE publication_id=%s AND state='cancelled'""",
@@ -230,8 +265,12 @@ def run_due(get_db, limit=3):
             token=tokens['access_token']
             record=lookup(token,row['external_id'])
             if record is None:
-                olx_api.validate_category(token,row['payload'])
-                record=remote_record(olx_api.request_json(BASE,'POST',row['payload'],token))
+                payload = dict(row['payload'])
+                facts = payload.pop('_catalog_facts', {})
+                if not payload['description'].startswith(SHIPPING_INTRO + '\n\n'):
+                    payload['description'] = listing_description(payload['description'], {})
+                olx_api.validate_category(token, payload, catalog_facts=facts)
+                record=remote_record(olx_api.request_json(BASE,'POST',payload,token))
             finish(get_db,pid,record)
             results.append(dict(id=pid,state='submitted'))
         except Exception as exc:
