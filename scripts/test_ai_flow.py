@@ -211,6 +211,28 @@ def main():
             assert app.olx_auth.unseal(Fernet(key.encode()),encrypted,int(aid),'12345') == tokens
             cur.execute("SELECT has_table_privilege('anon','autopost_ai.olx_connections','SELECT')")
             assert cur.fetchone() == (False,)
+            cur.execute('SELECT id FROM publications WHERE product_id=1')
+            category_path = f'/operations/drafts/{cur.fetchone()[0]}/category'
+        category = {'id': 101, 'name': 'Тестова категорія', 'is_leaf': True}
+        attributes = [{'code': 'condition', 'validation': {'required': True},
+                       'values': [{'code': 'new', 'label': 'Новий'}]}]
+        with patch('olx_api.categories', return_value={'data': [category]}) as categories, \
+                patch('olx_api.category', return_value=category) as detail, \
+                patch('olx_api.category_attributes', return_value={'data': attributes}):
+            assert 'Тестова категорія' in c.get(category_path, headers=credentials).get_data(as_text=True)
+            categories.assert_called_once_with('fixture-access', None)
+            page = c.get(category_path + '?category_id=101', headers=credentials).get_data(as_text=True)
+            assert 'Обов’язковий' in page and 'Новий' in page
+            assert c.post(category_path, headers=credentials, data={'category_id': '101'}).status_code == 403
+            response = c.post(category_path, headers=credentials,
+                              data={'category_id': '101', 'csrf': 'fixture-csrf'})
+            assert response.status_code == 303
+            assert detail.call_count == 2
+        with closing(psycopg2.connect(**db)) as conn, conn.cursor() as cur:
+            cur.execute('SELECT olx_category_id FROM publications WHERE product_id=1')
+            assert cur.fetchone() == ('101',)
+            cur.execute("UPDATE publications SET olx_category_id='100' WHERE product_id=1")
+            conn.commit()
     fixture_feed = b'<yml_catalog><shop><offers><offer id="feed-1" available="true"><name>Feed item</name><price>100</price><currencyId>UAH</currencyId></offer></offers></shop></yml_catalog>'
     updated_feed = fixture_feed.replace(b'>100<', b'>200<').replace(b'available="true"', b'available="false"')
     with closing(psycopg2.connect(**db)) as conn, conn, conn.cursor() as cur:

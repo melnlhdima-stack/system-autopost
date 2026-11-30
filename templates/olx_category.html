@@ -1,0 +1,31 @@
+<h1>Категорія OLX</h1>
+<p>
+  <a href="{{ url_for('operations.workspace', section='queue') }}">До черги</a>
+  {% if category %} · <a href="{{ url_for('operations.draft_category', publication_id=publication_id) }}">Усі категорії</a>{% endif %}
+</p>
+{% if category %}<h2>{{ category.name or category.id }}</h2>{% endif %}
+{% if leaf %}
+<div class="card">
+  <h2>Атрибути категорії</h2>
+  {% for item in entries %}
+  <p><strong>{{ item.label or item.name or item.code }}</strong> <code>{{ item.code }}</code>
+    {% if item.validation and item.validation.required %} · Обов’язковий{% endif %}
+    {% if item.validation and item.validation.type in ('price', 'salary') %} · {{ item.validation.type }}{% endif %}
+  </p>
+  {% if item.get('values') is iterable and item.get('values') is not string %}
+  <ul>{% for option in item.get('values') %}<li>{{ option.label or option.name or option.code or option }}{% if option.code %} (<code>{{ option.code }}</code>){% endif %}</li>{% endfor %}</ul>
+  {% endif %}
+  {% else %}<p>OLX не повернув атрибутів для цієї категорії.</p>{% endfor %}
+  <form method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="category_id" value="{{ category.id }}">
+    <button>Зберегти категорію чернетки</button>
+  </form>
+</div>
+{% else %}
+<ul>
+  {% for item in entries if item.id and item.name %}
+  <li><a href="{{ url_for('operations.draft_category', publication_id=publication_id, category_id=item.id) }}">{{ item.name }}</a></li>
+  {% else %}<li>Список категорій порожній.</li>{% endfor %}
+</ul>
+{% endif %}

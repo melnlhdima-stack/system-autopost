@@ -1,10 +1,12 @@
-"""Local operations workspace. No external OLX calls or paid actions."""
+"""Catalog, publication and account operations for OLX."""
 from contextlib import closing
+from cryptography.fernet import InvalidToken
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pricing import number, price_for
 import re
 import secrets
 import psycopg2
+import olx_api
 import olx_auth
 import publish_queue
 import olx_maintenance
@@ -27,6 +29,51 @@ def batch_ids(value):
     return sorted(set(positive_id(x) for x in raw))
 
 def register(app, get_db):
+    @bp.route('/operations/drafts/<int:publication_id>/category', methods=['GET', 'POST'])
+    def draft_category(publication_id):
+        session.setdefault('csrf', secrets.token_hex(32))
+        try:
+            requested = request.form.get('category_id') if request.method == 'POST' else request.args.get('category_id')
+            category_id = positive_id(requested) if requested else None
+            _, _, _, cipher = olx_auth.configuration()
+            with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""SELECT b.account_id,c.external_user_id,c.encrypted_tokens
+                    FROM public.publications b JOIN public.olx_accounts a ON a.id=b.account_id
+                    JOIN autopost_ai.olx_connections c ON c.account_id=a.id
+                    WHERE b.id=%s AND b.status='draft' AND b.olx_ad_id IS NULL
+                    AND a.active IS TRUE AND a.status='connected' AND c.expires_at>now()""",
+                    (publication_id,))
+                link = cur.fetchone()
+            if not link:
+                raise ValueError('Потрібна чернетка та чинна авторизація активного магазину OLX.')
+            token = olx_auth.unseal(cipher, link['encrypted_tokens'], link['account_id'],
+                                    link['external_user_id'])['access_token']
+            category = olx_api.category(token, category_id) if category_id else None
+            leaf = category is not None and category.get('is_leaf') is True
+            if request.method == 'POST':
+                if not leaf:
+                    raise ValueError('Оберіть кінцеву категорію OLX.')
+                with closing(get_db()) as conn, conn, conn.cursor() as cur:
+                    cur.execute("""UPDATE public.publications SET olx_category_id=%s
+                        WHERE id=%s AND account_id=%s AND status='draft' AND olx_ad_id IS NULL""",
+                        (str(category_id), publication_id, link['account_id']))
+                    if cur.rowcount != 1:
+                        raise ValueError('Чернетку вже змінено або заплановано.')
+                flash('Категорію чернетки збережено.', 'ok')
+                return redirect(url_for('operations.workspace', section='queue'), code=303)
+            raw = olx_api.category_attributes(token, category_id) if leaf else olx_api.categories(token, category_id)
+            entries = raw.get('data') if isinstance(raw, dict) else raw
+            if not isinstance(entries, list) or any(not isinstance(entry, dict) for entry in entries):
+                raise olx_api.OLXError('Invalid category response')
+        except ValueError as exc:
+            flash(str(exc), 'error')
+            return redirect(url_for('operations.workspace', section='queue'), code=303)
+        except (olx_api.OLXError, InvalidToken, KeyError, RuntimeError, psycopg2.Error):
+            flash('Не вдалося завантажити категорії. Перевірте авторизацію магазину OLX.', 'error')
+            return redirect(url_for('operations.workspace', section='queue'), code=303)
+        return render_template('index.html', page='olx-category', publication_id=publication_id,
+                               category=category, leaf=leaf, entries=entries, csrf=session['csrf'])
+
     @bp.route('/operations/<section>', methods=['GET', 'POST'])
     def workspace(section):
         if section not in PAGES:

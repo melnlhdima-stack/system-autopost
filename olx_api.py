@@ -113,14 +113,23 @@ def category_attributes(token, category_id):
     return request_json(BASE + f'/api/partner/categories/{category_id}/attributes', token=token)
 
 
+def category(token, category_id):
+    if type(category_id) is not int or category_id <= 0:
+        raise ValueError('Invalid category ID')
+    raw = request_json(BASE + f'/api/partner/categories/{category_id}', token=token)
+    result = raw.get('data', raw) if isinstance(raw, dict) else None
+    if not isinstance(result, dict) or result.get('id') != category_id:
+        raise OLXError('Invalid category response')
+    return result
+
+
 def validate_category(token, payload):
     """Fail closed on non-leaf categories and missing mandatory attributes."""
     cid = payload['category_id']
-    raw = request_json(BASE + f'/api/partner/categories/{cid}', token=token)
-    category = raw.get('data',raw) if isinstance(raw,dict) else None
-    if not isinstance(category,dict) or category.get('id')!=cid or category.get('is_leaf') is not True:
+    selected = category(token, cid)
+    if selected.get('is_leaf') is not True:
         raise OLXError('Select a leaf category')
-    limit = category.get('photos_limit')
+    limit = selected.get('photos_limit')
     if type(limit) is not int or limit < len(payload.get('images',[])):
         raise OLXError('Category photo limit exceeded')
     raw = category_attributes(token,cid)
@@ -151,4 +160,4 @@ def validate_category(token, payload):
             raise OLXError('Multiple values not permitted')
     if set(supplied)-known:
         raise OLXError('Unknown category attribute')
-    return category
+    return selected
