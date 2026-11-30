@@ -47,6 +47,45 @@ def unseal(cipher, encrypted, account_id, external_id):
         raise InvalidToken()
     return data['tokens']
 
+def refresh_pending(get_db, limit=10):
+    """Rotate expired tokens for accounts with unfinished publication work."""
+    if not configured():
+        return []
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('Invalid refresh limit')
+    client_id, secret, _, cipher = configuration()
+    results = []
+    for _ in range(limit):
+        with closing(get_db()) as conn, conn, conn.cursor() as cur:
+            cur.execute("""SELECT a.id,c.external_user_id,c.encrypted_tokens
+                FROM public.olx_accounts a JOIN autopost_ai.olx_connections c ON c.account_id=a.id
+                WHERE a.active IS TRUE AND a.status='connected'
+                  AND c.expires_at <= now()+interval '2 minutes'
+                  AND EXISTS (SELECT 1 FROM public.publications b
+                    JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id
+                    WHERE b.account_id=a.id AND j.state IN ('queued','submitted','sending','review'))
+                ORDER BY c.expires_at,a.id LIMIT 1 FOR UPDATE OF a,c SKIP LOCKED""")
+            row = cur.fetchone()
+            if not row:
+                break
+            account_id, external_id, encrypted = row
+            try:
+                old = unseal(cipher,encrypted,account_id,external_id)
+                tokens = olx_api.refresh(client_id,secret,old['refresh_token'])
+                if str(olx_api.user_identity(tokens['access_token'])) != external_id:
+                    raise ValueError('OLX identity changed')
+                if tokens['expires_in'] <= 120:
+                    raise ValueError('Refreshed token validity too short')
+                cur.execute("""UPDATE autopost_ai.olx_connections SET encrypted_tokens=%s,
+                    expires_at=now()+make_interval(secs=>%s),updated_at=now() WHERE account_id=%s""",
+                    (seal(cipher,account_id,external_id,tokens),tokens['expires_in'],account_id))
+                results.append(dict(account_id=account_id,status='refreshed'))
+            except (ValueError,TypeError,KeyError,InvalidToken,olx_api.OLXError):
+                # An ambiguous refresh may already have rotated the upstream token.
+                cur.execute("UPDATE public.olx_accounts SET status='reauth_required' WHERE id=%s",(account_id,))
+                results.append(dict(account_id=account_id,status='reauth_required'))
+    return results
+
 def register(app, get_db):
     def back():
         return redirect(url_for('operations.workspace', section='accounts'), code=303)

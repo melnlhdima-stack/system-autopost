@@ -112,6 +112,9 @@ def register(app, get_db):
                             raise ValueError('Для цього товару й магазину вже існує запис.')
                         cur.execute("INSERT INTO public.publications (product_id,account_id,olx_category_id,status) VALUES (%s,%s,%s,'draft')", (pid,aid,category))
                         flash('Локальну чернетку створено. На OLX нічого не надіслано.', 'ok')
+                    elif section == 'queue' and action == 'cancel':
+                        publish_queue.cancel(cur, positive_id(request.form.get('id')))
+                        flash('Завдання скасовано до надсилання.', 'ok')
                     elif section == 'queue' and action == 'schedule':
                         publish_queue.enqueue(cur, positive_id(request.form.get('id')), request.form)
                         flash('Завдання збережено. Надсилання залежить від активації планувальника.', 'ok')

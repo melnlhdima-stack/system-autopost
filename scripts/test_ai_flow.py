@@ -239,19 +239,38 @@ def main():
         cur.execute("SELECT status,count(*) FROM sync_logs WHERE supplier_id=%s GROUP BY status ORDER BY status", (sid,))
         assert cur.fetchall() == [('error',1),('success',2)]
     with closing(factory()) as conn, conn, conn.cursor() as cur:
-        cur.execute("UPDATE products SET description='Fixture description', images='[\"https://example.org/photo.jpg\"]'::jsonb WHERE id=1")
+        cur.execute("UPDATE products SET title='Fixture product title', description='Fixture description for a product with enough text to satisfy the documented OLX minimum length.', images='[\"https://example.org/photo.jpg\"]'::jsonb WHERE id=1")
         cur.execute("SELECT id FROM publications WHERE product_id=1")
         pub = cur.fetchone()[0]
     fields = dict(confirm='yes', city_id='1',contact_name='Fixture',phone='+380000000000',
                   attributes='[]',scheduled_at=datetime.now(timezone.utc).isoformat())
     with closing(factory()) as conn, conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
         publish_queue.enqueue(cur,pub,fields)
+    with closing(factory()) as conn, conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+        publish_queue.cancel(cur,pub)
+        cur.execute('SELECT state,external_id FROM autopost_ai.olx_publish_jobs WHERE publication_id=%s',(pub,))
+        cancelled=cur.fetchone()
+        assert cancelled['state']=='cancelled'
+        publish_queue.enqueue(cur,pub,fields)
+        cur.execute('SELECT state,external_id FROM autopost_ai.olx_publish_jobs WHERE publication_id=%s',(pub,))
+        requeued=cur.fetchone()
+        assert requeued['state']=='queued' and requeued['external_id']==cancelled['external_id']
     with patch.dict(os.environ, {'OLX_PUBLISH_ENABLED':'0'}), patch('olx_api.request_json') as remote:
         assert publish_queue.run_due(factory)==[]
         remote.assert_not_called()
     settings = dict(OLX_PUBLISH_ENABLED='1',OLX_OAUTH_ENABLED='1',OLX_CLIENT_ID='fixture',
                     OLX_CLIENT_SECRET='fixture',OLX_REDIRECT_URI='https://localhost/auth/olx/callback',
                     OLX_TOKEN_KEY=key,SECRET_KEY='fixture')
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE autopost_ai.olx_connections SET expires_at=now()-interval '1 minute' WHERE account_id=%s",(aid,))
+    refreshed=dict(access_token='refreshed-access',refresh_token='refreshed-refresh',expires_in=3600,scope='v2 read write')
+    with patch.dict(os.environ,settings), patch('olx_api.refresh',return_value=refreshed) as refresh, patch('olx_api.user_identity',return_value=12345):
+        assert app.olx_auth.refresh_pending(factory)==[dict(account_id=int(aid),status='refreshed')]
+        refresh.assert_called_once()
+        assert app.olx_auth.refresh_pending(factory)==[]
+    with closing(factory()) as conn, conn.cursor() as cur:
+        cur.execute('SELECT encrypted_tokens FROM autopost_ai.olx_connections WHERE account_id=%s',(aid,))
+        assert app.olx_auth.unseal(Fernet(key.encode()),cur.fetchone()[0],int(aid),'12345')==refreshed
     with patch.dict(os.environ,settings), patch('olx_api.request_json',side_effect=[
         {'data':[]},{'data':{'id':1001,'status':'active'}}]) as remote:
         assert publish_queue.run_due(factory)==[dict(id=pub,state='submitted')]
@@ -262,7 +281,7 @@ def main():
     with closing(factory()) as conn, conn, conn.cursor() as cur:
         cur.execute('SELECT status,olx_ad_id FROM publications WHERE id=%s',(pub,))
         assert cur.fetchone()==('published','1001')
-        cur.execute("INSERT INTO products (title,description,images,sale_price,currency,available) VALUES ('Other','Description','[\"https://example.org/photo.jpg\"]',200,'UAH',true) RETURNING id")
+        cur.execute("INSERT INTO products (title,description,images,sale_price,currency,available) VALUES ('Other fixture product','Fixture description for a product with enough text to satisfy the documented OLX minimum length.','[\"https://example.org/photo.jpg\"]',200,'UAH',true) RETURNING id")
         other=cur.fetchone()[0]
         cur.execute("INSERT INTO publications (product_id,account_id,olx_category_id,status) VALUES (%s,%s,'100','draft') RETURNING id",(other,aid))
         other_pub=cur.fetchone()[0]

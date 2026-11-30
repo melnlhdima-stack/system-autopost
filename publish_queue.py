@@ -47,8 +47,15 @@ def build_payload(row, form, external_id):
         raise ValueError('Товар має бути в наявності та в UAH.')
     title = (row['title'] or '').strip()
     description = (row['description'] or '').strip()
-    if not title or len(title)>255 or not description or len(description)>20000:
-        raise ValueError('Заповніть назву та опис товару.')
+    if not 16 <= len(title) <= 150 or not 80 <= len(description) <= 9000:
+        raise ValueError('OLX: назва 16–150 символів, опис 80–9000 символів.')
+    for value in (title, description):
+        if re.search(r'([!?.,\-=+#%&@*_><:()|])\1{2,}', value):
+            raise ValueError('OLX: видаліть повторювані знаки пунктуації.')
+        if sum(c.isupper() for c in value) * 2 > len(value):
+            raise ValueError('OLX: забагато великих літер.')
+        if re.search(r'[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}', value):
+            raise ValueError('OLX: контактні дані вказуйте окремо.')
     contact = form.get('contact_name','').strip()
     phone = form.get('phone','').strip()
     if not 1 <= len(contact) <= 100 or not re.fullmatch(r'\+?[0-9 ()-]{7,30}', phone):
@@ -73,9 +80,12 @@ def build_payload(row, form, external_id):
                     1<=len(a['values'])<=100 and all(isinstance(v,str) and len(v)<=500 for v in a['values']))):
             raise ValueError('Некоректне значення атрибута.')
         codes.add(a['code'])
+    location = dict(city_id=positive(form.get('city_id')))
+    if form.get('district_id','').strip():
+        location['district_id'] = positive(form['district_id'])
     return dict(title=title, description=description, category_id=positive(row['olx_category_id']),
                 advertiser_type='business', external_id=external_id,
-                contact=dict(name=contact,phone=phone),location=dict(city_id=positive(form.get('city_id'))),
+                contact=dict(name=contact,phone=phone),location=location,
                 images=[dict(url=u) for u in images],
                 price=dict(value=float(amount(row['sale_price'])),currency='UAH',negotiable=False,trade=False,budget=False),
                 attributes=attrs, auto_extend_enabled=False)
@@ -91,8 +101,9 @@ def enqueue(cur, publication_id, form):
     row=cur.fetchone()
     if not row or row['status']!='draft' or row['olx_ad_id'] or not row['account_active'] or row['account_status']!='connected':
         raise ValueError('Потрібна чернетка та підключений активний магазин.')
-    cur.execute('SELECT 1 FROM autopost_ai.olx_publish_jobs WHERE publication_id=%s',(publication_id,))
-    if cur.fetchone():
+    cur.execute('SELECT state,external_id FROM autopost_ai.olx_publish_jobs WHERE publication_id=%s FOR UPDATE',(publication_id,))
+    existing = cur.fetchone()
+    if existing and existing['state'] != 'cancelled':
         raise ValueError('Для цієї чернетки вже існує завдання.')
     try:
         due = datetime.fromisoformat(form.get('scheduled_at','').replace('Z','+00:00'))
@@ -103,12 +114,28 @@ def enqueue(cur, publication_id, form):
             raise ValueError()
     except ValueError:
         raise ValueError('Вкажіть час ISO 8601 з часовим поясом (до 90 днів).')
-    external_id='autopost-'+secrets.token_hex(16)
+    external_id=existing['external_id'] if existing else 'autopost-'+secrets.token_hex(16)
     payload=build_payload(row,form,external_id)
-    cur.execute("""INSERT INTO autopost_ai.olx_publish_jobs
-        (publication_id,external_id,payload,scheduled_at) VALUES (%s,%s,%s,%s)""",
-        (publication_id,external_id,Json(payload),due))
+    if existing:
+        cur.execute("""UPDATE autopost_ai.olx_publish_jobs SET payload=%s,scheduled_at=%s,
+            state='queued',updated_at=now() WHERE publication_id=%s AND state='cancelled'""",
+            (Json(payload),due,publication_id))
+    else:
+        cur.execute("""INSERT INTO autopost_ai.olx_publish_jobs
+            (publication_id,external_id,payload,scheduled_at) VALUES (%s,%s,%s,%s)""",
+            (publication_id,external_id,Json(payload),due))
     cur.execute("UPDATE public.publications SET status='queued' WHERE id=%s",(publication_id,))
+
+def cancel(cur, publication_id):
+    """Cancel only jobs that have never been claimed or sent."""
+    cur.execute("SELECT id FROM public.publications WHERE id=%s AND status='queued' FOR UPDATE",(publication_id,))
+    if not cur.fetchone():
+        raise ValueError('Завдання вже не в черзі.')
+    cur.execute("""UPDATE autopost_ai.olx_publish_jobs SET state='cancelled',updated_at=now()
+        WHERE publication_id=%s AND state='queued'""",(publication_id,))
+    if cur.rowcount != 1:
+        raise ValueError('Можна скасувати лише завдання, яке ще не надсилалося.')
+    cur.execute("UPDATE public.publications SET status='draft' WHERE id=%s",(publication_id,))
 
 def remote_record(response):
     item=response.get('data',response) if isinstance(response,dict) else None
@@ -177,6 +204,7 @@ def run_due(get_db, limit=3):
     if type(limit) is not int or not 1<=limit<=10:
         raise ValueError('Invalid publication limit')
     _,_,_,cipher=olx_auth.configuration()
+    olx_auth.refresh_pending(get_db)
     results=[]
     for _ in range(limit):
         row=claim(get_db)
