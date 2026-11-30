@@ -155,14 +155,32 @@ def migrate(dsn, project_ref, staging):
         params = parse_dsn(dsn)
     except psycopg2.ProgrammingError:
         raise ReleaseCheckError('Invalid database URI. Copy the Session pooler URI and URL-encode its password.') from None
+    migrate_database(params, project_ref, staging, dsn)
+
+
+STAGING_DB_FIELDS = {
+    'DB_HOST': 'host',
+    'DB_PORT': 'port',
+    'DB_NAME': 'dbname',
+    'DB_USER': 'user',
+    'DB_PASSWORD': 'password',
+}
+
+
+def migrate_database(params, project_ref, staging, dsn=None):
+    require(not os.getenv('PGHOSTADDR') and not os.getenv('PGSERVICE'), 'Unexpected libpq routing environment')
     host, route = database_route(params, project_ref)
     port = params.get('port') or '5432'
     require(port == '5432', 'Use Supabase Direct or Session pooler on port 5432 for migrations')
     tls = params.get('sslmode', 'require')
     require(tls in ('require', 'verify-ca', 'verify-full'), 'The database URI must require TLS')
     print(f'Supabase route: {route}; port 5432; sslmode={tls}.', flush=True)
+    options = dict(host=host, sslmode=tls, connect_timeout=10, gssencmode='disable')
     try:
-        conn = psycopg2.connect(dsn, host=host, sslmode=tls, connect_timeout=10, gssencmode='disable')
+        if staging and dsn is None:
+            conn = psycopg2.connect(**(params | options))
+        else:
+            conn = psycopg2.connect(dsn, **options)
     except psycopg2.OperationalError as error:
         raise connection_error(error, host, port, route, tls) from None
     with closing(conn):
@@ -189,10 +207,12 @@ def main():
         staging = os.environ['RELEASE_TARGET'] == 'staging'
         required = (
             'RELEASE_SHA', 'RENDER_SERVICE_ID', 'SUPABASE_PROJECT_REF',
-            'MIGRATION_DATABASE_URL', 'RENDER_API_KEY', 'SMOKE_USERNAME', 'SMOKE_PASSWORD',
+            'RENDER_API_KEY', 'SMOKE_USERNAME', 'SMOKE_PASSWORD',
         )
         if staging:
-            required += ('PRODUCTION_RENDER_SERVICE_ID', 'PRODUCTION_SUPABASE_PROJECT_REF')
+            required += ('PRODUCTION_RENDER_SERVICE_ID', 'PRODUCTION_SUPABASE_PROJECT_REF', *STAGING_DB_FIELDS)
+        else:
+            required += ('MIGRATION_DATABASE_URL',)
         missing = [name for name in required if not os.getenv(name, '').strip()]
         require(not missing, 'Missing GitHub Actions configuration: ' + ', '.join(missing))
         sha = os.environ['RELEASE_SHA'].strip()
@@ -208,7 +228,6 @@ def main():
                     and re.fullmatch(r'[a-z0-9]{20}', production_project)
                     and service_id != production_service and project_ref != production_project,
                     'Staging must use a separate Render service and Supabase project')
-        dsn = os.environ['MIGRATION_DATABASE_URL']
         token = os.environ['RENDER_API_KEY']
         username, password = os.environ['SMOKE_USERNAME'], os.environ['SMOKE_PASSWORD']
         auth = {'Authorization': 'Basic ' + base64.b64encode(f'{username}:{password}'.encode()).decode()}
@@ -227,7 +246,14 @@ def main():
         require(re.fullmatch(r'https://[a-z0-9-]+\.onrender\.com', url), 'Unexpected Render service URL')
 
         stage = 'database migration'
-        migrate(dsn, project_ref, staging)
+        if staging:
+            params = {
+                parameter: os.environ[name] if name == 'DB_PASSWORD' else os.environ[name].strip()
+                for name, parameter in STAGING_DB_FIELDS.items()
+            }
+            migrate_database(params, project_ref, staging=True)
+        else:
+            migrate(os.environ['MIGRATION_DATABASE_URL'], project_ref, staging=False)
         stage = 'Render deploy'
         deploy = request_json(service_api + '/deploys', render_auth, {'commitId': sha})
         deploy_id = deploy.get('id', '')

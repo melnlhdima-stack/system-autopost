@@ -12,7 +12,10 @@ class ReleaseTests(unittest.TestCase):
         'RELEASE_SHA': 'a' * 40, 'RELEASE_TARGET': 'staging',
         'RENDER_SERVICE_ID': 'srv-test', 'SUPABASE_PROJECT_REF': 'b' * 20,
         'PRODUCTION_RENDER_SERVICE_ID': 'srv-production', 'PRODUCTION_SUPABASE_PROJECT_REF': 'c' * 20,
-        'RENDER_API_KEY': 'fixture-only', 'MIGRATION_DATABASE_URL': 'fixture-only',
+        'RENDER_API_KEY': 'fixture-only',
+        'DB_HOST': 'aws-1-eu-central-1.pooler.supabase.com', 'DB_PORT': '5432',
+        'DB_NAME': 'postgres', 'DB_USER': 'postgres.' + 'b' * 20,
+        'DB_PASSWORD': r" raw@#/%:+?='\ password " ,
         'SMOKE_USERNAME': 'fixture-only', 'SMOKE_PASSWORD': 'fixture-only',
         'GITHUB_REPOSITORY': 'example/system-autopost',
     }
@@ -33,6 +36,27 @@ class ReleaseTests(unittest.TestCase):
         for result in (ipv6, auth):
             self.assertNotIn(secret, str(result))
             self.assertNotIn(host, str(result))
+
+    @patch.object(release, 'apply_migrations')
+    @patch.object(release.psycopg2, 'connect')
+    def test_staging_passes_raw_password_as_keyword_argument(self, connect, apply):
+        from psycopg2.extensions import make_dsn
+        ref = 'b' * 20
+        params = {key: self.configuration[name] for name, key in release.STAGING_DB_FIELDS.items()}
+        release.migrate_database(params, ref, staging=True)
+        self.assertEqual(connect.call_args.args, ())
+        self.assertEqual(connect.call_args.kwargs['password'], params['password'])
+        self.assertEqual(release.parse_dsn(make_dsn(**connect.call_args.kwargs))['password'], params['password'])
+        self.assertEqual(connect.call_args.kwargs['sslmode'], 'require')
+        apply.assert_called_once_with(connect.return_value, True)
+
+    @patch.object(release.psycopg2, 'connect')
+    def test_staging_rejects_wrong_project_with_separate_fields(self, connect):
+        params = {key: self.configuration[name] for name, key in release.STAGING_DB_FIELDS.items()}
+        params['user'] = 'postgres.' + 'c' * 20
+        with self.assertRaisesRegex(release.ReleaseCheckError, 'does not match'):
+            release.migrate_database(params, 'b' * 20, staging=True)
+        connect.assert_not_called()
 
     @patch.object(release, 'apply_migrations')
     @patch.object(release.psycopg2, 'connect')
@@ -79,7 +103,7 @@ class ReleaseTests(unittest.TestCase):
             release.migrate(dsn, ref, True)
         connect.assert_not_called()
 
-    @patch.object(release, 'migrate')
+    @patch.object(release, 'migrate_database')
     @patch.object(release, 'request_json')
     def test_reports_all_empty_fields_before_provider_calls(self, request, migrate):
         config = {**self.configuration, 'RENDER_SERVICE_ID': ' ', 'SMOKE_PASSWORD': ''}
@@ -91,7 +115,7 @@ class ReleaseTests(unittest.TestCase):
         request.assert_not_called()
         migrate.assert_not_called()
 
-    @patch.object(release, 'migrate')
+    @patch.object(release, 'migrate_database')
     @patch.object(release, 'request_json')
     @patch.object(release, 'request')
     def test_release_uses_expected_commit_and_read_only_checks(self, form, request, migrate):
@@ -106,12 +130,14 @@ class ReleaseTests(unittest.TestCase):
         ]
         with patch.dict(os.environ, self.configuration):
             self.assertEqual(release.main(), 0)
-        migrate.assert_called_once_with('fixture-only', 'b' * 20, True)
+        migrate.assert_called_once_with({
+            parameter: self.configuration[name] for name, parameter in release.STAGING_DB_FIELDS.items()
+        }, 'b' * 20, staging=True)
         self.assertTrue(form.call_args.args[0].endswith('/ai-import'))
         self.assertEqual(request.call_args_list[1].args[2], {'commitId': 'a' * 40})
         self.assertTrue(all(len(call.args) == 2 for call in request.call_args_list[2:]))
 
-    @patch.object(release, 'migrate')
+    @patch.object(release, 'migrate_database')
     @patch.object(release, 'request_json')
     def test_staging_cannot_use_production_project(self, request, migrate):
         with patch.dict(os.environ, {**self.configuration, 'SUPABASE_PROJECT_REF': 'c' * 20}):
@@ -119,7 +145,7 @@ class ReleaseTests(unittest.TestCase):
         request.assert_not_called()
         migrate.assert_not_called()
 
-    @patch.object(release, 'migrate')
+    @patch.object(release, 'migrate_database')
     @patch.object(release, 'request_json')
     def test_autodeploy_blocks_before_migration(self, request, migrate):
         request.return_value = {**self.service, 'autoDeployTrigger': 'commit'}
