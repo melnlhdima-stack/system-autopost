@@ -4,3 +4,4 @@ psycopg2-binary>=2.9.10,<3
 defusedxml>=0.7.1,<1
 Pillow>=12,<13
 cryptography>=44,<48
+openai>=1.60,<3

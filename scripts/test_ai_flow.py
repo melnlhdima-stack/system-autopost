@@ -2,6 +2,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import io
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 from cryptography.fernet import Fernet
@@ -23,6 +27,7 @@ import app
 import publish_queue
 import scheduler
 import olx_maintenance
+import prom_import_builder
 from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
 from scripts.release_checks import catalog_smoke
 from werkzeug.serving import make_server
@@ -416,6 +421,40 @@ def main():
         assert offer.findtext('portal_category_id') == '123'
         assert c.get('/products/1/prom.xml?portal_category_id=-1', headers=credentials).status_code == 422
         assert c.get('/products/999999/prom.xml', headers=credentials).status_code == 404
+    async def verify_prom_enrichment():
+        with patch.object(app, 'get_db', side_effect=factory), app.app.test_request_context():
+            product = app.read_product(1)
+        product.update(sku='AI-PROM-TEST', size='M')
+        result = dict(brand='', seo_title='Куртка зимова', keywords=', '.join(f'куртка {n}' for n in range(12)),
+                      description_html='<p onclick="bad()">Тепла &amp; легка</p>',
+                      characteristics={'Сезон': 'Зима', 'Матеріал': None})
+        message = SimpleNamespace(content=json.dumps(result), refusal=None)
+        create = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(finish_reason='stop', message=message),
+        ]))
+        config = dict(store_id='store-a', default_brand='Україна', get_db=factory,
+                      semaphore=asyncio.Semaphore(10),
+                      client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+        first, second = await asyncio.gather(
+            prom_import_builder.enrich_product_with_ai(product, config),
+            prom_import_builder.enrich_product_with_ai(product, config),
+        )
+        assert first == second and create.await_count == 1
+        assert create.await_args.kwargs['response_format']['type'] == 'json_schema'
+        refreshed = {**product, 'quantity': 3, 'available': True}
+        payload = await prom_import_builder.build_import([refreshed], config)
+        assert create.await_count == 1 and b'<![CDATA[<p>' in payload and b'onclick' not in payload
+        offer = fromstring(payload).find('./shop/offers/offer')
+        assert offer.findtext('vendor') == 'Україна' and offer.findtext('quantity_in_stock') == '3'
+        assert offer.findtext('name') == result['seo_title']
+        assert offer.findtext('keywords') == result['keywords']
+        assert [node.text for node in offer.findall('description')] == ['<p>Тепла &amp; легка</p>']
+        assert offer.findtext("param[@name='Розмір']") == 'M'
+        assert offer.findtext("param[@name='Сезон']") == 'Зима'
+        await prom_import_builder.enrich_product_with_ai(product, {**config, 'store_id': 'store-b'})
+        assert create.await_count == 2
+
+    asyncio.run(verify_prom_enrichment())
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')
     print('OLX maintenance integration passed: price, deactivate, no reactivation, disabled mode, ambiguous write')

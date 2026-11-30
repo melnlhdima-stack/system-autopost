@@ -2,6 +2,7 @@
 
 from datetime import datetime
 from hashlib import sha256
+from secrets import token_hex
 import re
 from xml.etree.ElementTree import Element, SubElement, tostring
 from zoneinfo import ZoneInfo
@@ -23,7 +24,10 @@ def build_feed(products, portal_category_id=None):
     offers = SubElement(shop, 'offers')
     category_ids = {}
 
+    descriptions = []
+    marker = token_hex(16)
     for product in products:
+        enrichment = product.get('prom_ai')
         price = product['sale_price']
         if product['currency'] != 'UAH' or price is None or not price.is_finite() or price <= 0:
             raise ValueError(f"Товар №{product['id']} потребує додатної ціни в UAH.")
@@ -36,17 +40,21 @@ def build_feed(products, portal_category_id=None):
         available = product['available'] is True and quantity != 0
         offer = SubElement(offers, 'offer', id=str(product['id']), available=str(available).lower())
         for tag, value in (
-            ('name', product['title']),
+            ('name', enrichment['seo_title'] if enrichment else product['title']),
             ('price', format(price, 'f')),
             ('currencyId', 'UAH'),
             ('categoryId', category_ids[category]),
             ('portal_category_id', portal_category_id),
             ('vendorCode', product['sku']),
-            ('vendor', product['brand']),
-            ('description', product['description']),
+            ('vendor', enrichment['brand'] if enrichment else product['brand']),
+            ('keywords', enrichment['keywords'] if enrichment else None),
+            ('description', product['description'] if not enrichment else None),
         ):
             if value:
                 SubElement(offer, tag).text = INVALID_XML.sub('', value)
+        if enrichment:
+            SubElement(offer, 'description').text = f'{marker}:{len(descriptions)}'
+            descriptions.append(enrichment['description_html'])
         if quantity is not None:
             SubElement(offer, 'quantity_in_stock').text = str(quantity if available else 0)
         images = product['images']
@@ -55,13 +63,31 @@ def build_feed(products, portal_category_id=None):
                 if isinstance(url, str) and url.startswith(('https://', 'http://')):
                     SubElement(offer, 'picture').text = INVALID_XML.sub('', url)
         attributes = product['attributes']
-        if isinstance(attributes, dict):
+        if enrichment:
+            params = dict(enrichment['characteristics'])
+            sources = attributes if isinstance(attributes, dict) else {}
+            size = next((value for value in (product.get('size'), sources.get('Розмір'),
+                         sources.get('Розміри'), sources.get('sizes'), sources.get('size'))
+                         if isinstance(value, str) and value.strip()), None)
+            if size:
+                params['Розмір'] = size.strip()
+            for key, value in params.items():
+                SubElement(offer, 'param', name=key).text = INVALID_XML.sub('', value)
+        elif isinstance(attributes, dict):
             screenshot = (product['external_id'] or '').startswith('ai-')
             for key, value in attributes.items():
                 label = AI_ATTRIBUTES.get(key) if screenshot else key
                 label = INVALID_XML.sub('', label).strip() if label else ''
                 if label and isinstance(value, str) and value.strip():
                     SubElement(offer, 'param', name=label).text = INVALID_XML.sub('', value)
+    xml = tostring(catalog, encoding='unicode', xml_declaration=False)
+    if descriptions:
+        # Replace only the generated description nodes. Split CDATA terminators safely.
+        def cdata(match):
+            value = INVALID_XML.sub('', descriptions[int(match[1])])
+            return '<description><![CDATA[' + value.replace(']]>', ']]]]><![CDATA[>') + ']]></description>'
+
+        xml = re.sub(rf'<description>{marker}:(\d+)</description>', cdata, xml)
     return (b'<?xml version="1.0" encoding="UTF-8"?>\n'
             b'<!DOCTYPE yml_catalog SYSTEM "shops.dtd">\n'
-            + tostring(catalog, encoding='utf-8', xml_declaration=False))
+            + xml.encode('utf-8'))
