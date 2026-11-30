@@ -184,6 +184,17 @@ def claim(get_db):
         cur.execute('UPDATE public.publications SET status=%s WHERE id=%s',(state,row['publication_id']))
         return dict(row,valid=valid)
 
+def local_status(status):
+    if status == 'active':
+        return 'published'
+    if status in ('limited','unpaid'):
+        return 'payment_required'
+    if status in ('removed_by_user','outdated'):
+        return 'inactive'
+    if status in ('new','unconfirmed'):
+        return 'submitted'
+    return 'review'
+
 def finish(get_db,pid,record=None):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
         if record is None:
@@ -196,7 +207,7 @@ def finish(get_db,pid,record=None):
                 remote_status=%s,updated_at=now() WHERE publication_id=%s AND state='sending'""",(remote,status,pid))
             if cur.rowcount:
                 cur.execute('UPDATE public.publications SET status=%s,olx_ad_id=%s WHERE id=%s',
-                            ('published' if status=='active' else 'submitted',remote,pid))
+                            (local_status(status),remote,pid))
 
 def run_due(get_db, limit=3):
     if not enabled():
@@ -226,4 +237,60 @@ def run_due(get_db, limit=3):
             log.warning('Publication %s needs review: %s',pid,type(exc).__name__)
             finish(get_db,pid)
             results.append(dict(id=pid,state='review'))
+    return results
+
+
+def reconcile_due(get_db, limit=10):
+    """Read-only upstream status reconciliation. Never re-submit an advert."""
+    if os.getenv('OLX_STATUS_SYNC_ENABLED') != '1' or not olx_auth.configured():
+        return []
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError('Invalid reconciliation limit')
+    _,_,_,cipher=olx_auth.configuration()
+    olx_auth.refresh_pending(get_db)
+    results=[]
+    for _ in range(limit):
+        with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT j.publication_id,j.external_id,j.remote_id,j.state,
+                b.account_id,c.external_user_id,c.encrypted_tokens
+                FROM autopost_ai.olx_publish_jobs j
+                JOIN public.publications b ON b.id=j.publication_id
+                JOIN public.olx_accounts a ON a.id=b.account_id
+                JOIN autopost_ai.olx_connections c ON c.account_id=a.id
+                WHERE j.state IN ('submitted','review','sending')
+                AND j.updated_at < now()-interval '5 minutes'
+                AND a.active IS TRUE AND a.status='connected'
+                AND c.expires_at > now()+interval '2 minutes'
+                ORDER BY j.updated_at,j.publication_id LIMIT 1
+                FOR UPDATE OF j,b,a,c SKIP LOCKED""")
+            row=cur.fetchone()
+            if row is None:
+                break
+            pid=row['publication_id']
+            try:
+                token=olx_auth.unseal(cipher,row['encrypted_tokens'],row['account_id'],row['external_user_id'])['access_token']
+                if row['remote_id']:
+                    response=olx_api.request_json(BASE+'/'+str(positive(row['remote_id'])),token=token)
+                    item=response.get('data',response) if isinstance(response,dict) else None
+                    if not isinstance(item,dict) or item.get('external_id')!=row['external_id']:
+                        raise olx_api.OLXError('External ID mismatch')
+                    record=remote_record(item)
+                    if record[0]!=row['remote_id']:
+                        raise olx_api.OLXError('Remote ID mismatch')
+                else:
+                    record=lookup(token,row['external_id'])
+                if record:
+                    remote,status=record
+                    cur.execute("""UPDATE autopost_ai.olx_publish_jobs SET state='submitted',
+                        remote_id=%s,remote_status=%s,updated_at=now() WHERE publication_id=%s""",(remote,status,pid))
+                    cur.execute("UPDATE public.publications SET status=%s,olx_ad_id=%s WHERE id=%s",(local_status(status),remote,pid))
+                    results.append(dict(id=pid,state=local_status(status)))
+                else:
+                    cur.execute("UPDATE autopost_ai.olx_publish_jobs SET state='review',updated_at=now() WHERE publication_id=%s",(pid,))
+                    cur.execute("UPDATE public.publications SET status='review' WHERE id=%s",(pid,))
+                    results.append(dict(id=pid,state='review'))
+            except (olx_api.OLXError,ValueError,KeyError,TypeError,olx_auth.InvalidToken) as exc:
+                log.warning('Publication %s status lookup failed: %s',pid,type(exc).__name__)
+                cur.execute("UPDATE autopost_ai.olx_publish_jobs SET updated_at=now() WHERE publication_id=%s",(pid,))
+                results.append(dict(id=pid,state='lookup_error'))
     return results
