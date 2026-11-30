@@ -297,13 +297,13 @@ def validate_product(fields, photos_changed):
     )
 
 
-def prom_download(products):
+def prom_download(products, portal_category_id=None):
     if not products:
         abort(404, description='Немає товарів для експорту.')
     if len(products) > prom_export.MAX_PRODUCTS:
         abort(422, description='Звузьте фільтри до 1000 товарів на файл.')
     try:
-        payload = prom_export.build_feed(products)
+        payload = prom_export.build_feed(products, portal_category_id)
     except ValueError as exc:
         abort(422, description=str(exc))
     return Response(payload, mimetype='application/xml',
@@ -312,8 +312,11 @@ def prom_download(products):
 
 @app.get('/products/<int:product_id>/prom.xml')
 def prom_product(product_id):
+    portal_category_id = request.args.get('portal_category_id', '').strip()
+    if portal_category_id and not re.fullmatch(r'[1-9][0-9]{0,17}', portal_category_id):
+        abort(422, description='ID категорії Prom.ua має бути додатним цілим числом.')
     try:
-        return prom_download([read_product(product_id)])
+        return prom_download([read_product(product_id)], portal_category_id or None)
     except (psycopg2.Error, RuntimeError):
         app.logger.exception('Prom export database query failed')
         abort(503, description='Не вдалося прочитати товар для Prom.ua.')

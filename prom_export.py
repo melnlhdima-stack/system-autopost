@@ -12,7 +12,7 @@ AI_ATTRIBUTES = {'model': 'Модель', 'color': 'Колір', 'sizes': 'Ро�
                  'season': 'Сезон', 'material': 'Матеріал'}
 
 
-def build_feed(products):
+def build_feed(products, portal_category_id=None):
     catalog = Element('yml_catalog', date=datetime.now(ZoneInfo('Europe/Kyiv')).strftime('%Y-%m-%d %H:%M'))
     shop = SubElement(catalog, 'shop')
     SubElement(shop, 'name').text = 'System AutoPost'
@@ -40,6 +40,7 @@ def build_feed(products):
             ('price', format(price, 'f')),
             ('currencyId', 'UAH'),
             ('categoryId', category_ids[category]),
+            ('portal_category_id', portal_category_id),
             ('vendorCode', product['sku']),
             ('vendor', product['brand']),
             ('description', product['description']),
@@ -61,4 +62,6 @@ def build_feed(products):
                 label = INVALID_XML.sub('', label).strip() if label else ''
                 if label and isinstance(value, str) and value.strip():
                     SubElement(offer, 'param', name=label).text = INVALID_XML.sub('', value)
-    return tostring(catalog, encoding='utf-8', xml_declaration=True)
+    return (b'<?xml version="1.0" encoding="UTF-8"?>\n'
+            b'<!DOCTYPE yml_catalog SYSTEM "shops.dtd">\n'
+            + tostring(catalog, encoding='utf-8', xml_declaration=False))

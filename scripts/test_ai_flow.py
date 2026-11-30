@@ -404,9 +404,12 @@ def main():
         offer = fromstring(response.data).find('./shop/offers/offer')
         assert offer.attrib['available'] == 'false' and offer.findtext('price') == '260.00'
         assert offer.findtext('name') == 'Local SEO'
-        response = c.get('/products/1/prom.xml', headers=credentials)
+        response = c.get('/products/1/prom.xml?portal_category_id=123', headers=credentials)
+        assert b'<!DOCTYPE yml_catalog SYSTEM' in response.data
         offer = fromstring(response.data).find('./shop/offers/offer')
         assert offer.attrib['id'] == '1' and offer.findtext('picture') == 'https://example.org/photo.jpg'
+        assert offer.findtext('portal_category_id') == '123'
+        assert c.get('/products/1/prom.xml?portal_category_id=-1', headers=credentials).status_code == 422
         assert c.get('/products/999999/prom.xml', headers=credentials).status_code == 404
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')

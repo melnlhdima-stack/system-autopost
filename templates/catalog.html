@@ -115,8 +115,13 @@
 <div class="toolbar">
     <h1>{{ product.title }}</h1>
     <a class="btn" href="{{ url_for('product_form', product_id=product.id) }}">Редагувати</a>
-    <a href="{{ url_for('prom_product', product_id=product.id) }}">Завантажити XML для Prom.ua</a>
 </div>
+<form method="get" class="card" action="{{ url_for('prom_product', product_id=product.id) }}">
+    <label>ID категорії маркетплейсу Prom.ua (необов’язково)
+        <input name="portal_category_id" inputmode="numeric" pattern="[1-9][0-9]{0,17}" maxlength="18">
+    </label>
+    <button>Завантажити XML для Prom.ua</button>
+</form>
 <section class="card">
     <h2>Дані товару</h2>
     <dl>
