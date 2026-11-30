@@ -87,7 +87,7 @@ def apply_migrations(conn, staging):
         cur.execute("SET LOCAL statement_timeout = '10s'")
         check_catalog(cur, staging)
     conn.rollback()
-    filenames = ['002_ai_analysis_usage.sql']
+    filenames = ['002_ai_analysis_usage.sql', '003_olx_connections.sql']
     if staging:
         filenames.insert(0, '001_manual_catalog_products.sql')
     for filename in filenames:
