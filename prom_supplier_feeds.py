@@ -1,5 +1,6 @@
 """Scheduled Prom.ua enrichment and read-only supplier feeds."""
 import asyncio
+from collections import Counter
 from contextlib import closing
 import os
 
@@ -7,7 +8,7 @@ from openai import AsyncOpenAI
 from psycopg2.extras import RealDictCursor
 
 from prom_export import build_feed
-from prom_import_builder import CONTENT_VERSION, enrich_product_with_ai
+from prom_import_builder import CONTENT_VERSION, PromContentError, enrich_product_with_ai
 
 PRODUCTS = """
     SELECT p.id,p.sku,p.title,p.description,p.brand,p.category,price.sale_price,p.currency,
@@ -59,8 +60,13 @@ async def enrich_pending(get_db, products, client):
         })
 
     results = await asyncio.gather(*(process(product) for product in products), return_exceptions=True)
-    failed = sum(isinstance(result, BaseException) for result in results)
-    return [dict(status='error' if failed else 'success', enriched=len(results)-failed, failed=failed)]
+    errors = Counter(
+        str(result) if isinstance(result, PromContentError) else type(result).__name__
+        for result in results if isinstance(result, BaseException)
+    )
+    failed = sum(errors.values())
+    return [dict(status='error' if failed else 'success', enriched=len(results)-failed,
+                 failed=failed, failure_reasons=dict(errors))]
 
 
 def run_pending(get_db, limit=100):
