@@ -111,3 +111,44 @@ def category_attributes(token, category_id):
     if type(category_id) is not int or category_id <= 0:
         raise ValueError('Invalid category ID')
     return request_json(BASE + f'/api/partner/categories/{category_id}/attributes', token=token)
+
+
+def validate_category(token, payload):
+    """Fail closed on non-leaf categories and missing mandatory attributes."""
+    cid = payload['category_id']
+    raw = request_json(BASE + f'/api/partner/categories/{cid}', token=token)
+    category = raw.get('data',raw) if isinstance(raw,dict) else None
+    if not isinstance(category,dict) or category.get('id')!=cid or category.get('is_leaf') is not True:
+        raise OLXError('Select a leaf category')
+    limit = category.get('photos_limit')
+    if type(limit) is not int or limit < len(payload.get('images',[])):
+        raise OLXError('Category photo limit exceeded')
+    raw = category_attributes(token,cid)
+    definitions = raw.get('data') if isinstance(raw,dict) else raw
+    if not isinstance(definitions,list):
+        raise OLXError('Invalid category attribute definitions')
+    supplied = {a['code']:a for a in payload.get('attributes',[])}
+    known = set()
+    for d in definitions:
+        if not isinstance(d,dict) or not isinstance(d.get('code'),str) or not isinstance(d.get('validation'),dict):
+            raise OLXError('Invalid category attribute definition')
+        code,v = d['code'],d['validation']
+        known.add(code)
+        kind = v.get('type')
+        if kind in ('price','salary'):
+            if v.get('required') is True and not payload.get(kind):
+                raise OLXError('Required price or salary missing')
+            continue
+        attr = supplied.get(code)
+        if attr is None:
+            if v.get('required') is True:
+                raise OLXError('Required category attribute missing')
+            continue
+        values = attr.get('values') if 'values' in attr else [attr.get('value')]
+        if not values or any(x is None or x=='' for x in values):
+            raise OLXError('Empty category attribute')
+        if len(values)>1 and v.get('allow_multiple_values') is not True:
+            raise OLXError('Multiple values not permitted')
+    if set(supplied)-known:
+        raise OLXError('Unknown category attribute')
+    return category

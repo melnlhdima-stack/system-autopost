@@ -230,6 +230,7 @@ def run_due(get_db, limit=3):
             token=tokens['access_token']
             record=lookup(token,row['external_id'])
             if record is None:
+                olx_api.validate_category(token,row['payload'])
                 record=remote_record(olx_api.request_json(BASE,'POST',row['payload'],token))
             finish(get_db,pid,record)
             results.append(dict(id=pid,state='submitted'))

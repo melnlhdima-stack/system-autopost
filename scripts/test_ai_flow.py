@@ -20,6 +20,7 @@ os.environ.update(ADMIN_USERNAME='test', ADMIN_PASSWORD='test', SECRET_KEY='test
                   OPENAI_API_KEY='fixture', OPENAI_MODEL='gpt-6-luna', AI_DAILY_LIMIT='2')
 import app
 import publish_queue
+import scheduler
 import olx_maintenance
 from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
 from scripts.release_checks import catalog_smoke
@@ -272,7 +273,7 @@ def main():
     with closing(factory()) as conn, conn.cursor() as cur:
         cur.execute('SELECT encrypted_tokens FROM autopost_ai.olx_connections WHERE account_id=%s',(aid,))
         assert app.olx_auth.unseal(Fernet(key.encode()),cur.fetchone()[0],int(aid),'12345')==refreshed
-    with patch.dict(os.environ,settings), patch('olx_api.request_json',side_effect=[
+    with patch.dict(os.environ,settings), patch('olx_api.validate_category'), patch('olx_api.request_json',side_effect=[
         {'data':[]},{'data':{'id':1001,'status':'active'}}]) as remote:
         assert publish_queue.run_due(factory)==[dict(id=pub,state='submitted')]
         assert publish_queue.run_due(factory)==[]
@@ -288,7 +289,7 @@ def main():
         other_pub=cur.fetchone()[0]
     with closing(factory()) as conn, conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
         publish_queue.enqueue(cur,other_pub,fields)
-    with patch.dict(os.environ,settings), patch('olx_api.request_json',side_effect=[
+    with patch.dict(os.environ,settings), patch('olx_api.validate_category'), patch('olx_api.request_json',side_effect=[
         {'data':[]},app.olx_auth.olx_api.OLXError('fixture lost response')]) as remote:
         assert publish_queue.run_due(factory)==[dict(id=other_pub,state='review')]
         assert publish_queue.run_due(factory)==[]
@@ -360,6 +361,14 @@ def main():
         assert olx_maintenance.run_due(factory)==[dict(id=pub,action='price',state='review')]
         assert olx_maintenance.run_due(factory)==[]
         assert remote.call_count==2
+    with patch.dict(os.environ, {'AUTOPOST_SCHEDULER_ENABLED':'0'}):
+        assert scheduler.run_cycle(factory)=={'status':'disabled'}
+    with patch.dict(os.environ, {'AUTOPOST_SCHEDULER_ENABLED':'1'}), patch('supplier_sync.run_due',return_value=[]), patch('publish_queue.run_due',return_value=[]), patch('olx_maintenance.run_due',return_value=[]), patch('publish_queue.reconcile_due',return_value=[]):
+        assert scheduler.run_cycle(factory)['status']=='success'
+        with closing(factory()) as lock, lock.cursor() as cur:
+            cur.execute("SELECT pg_advisory_lock(hashtextextended('system-autopost:cycle',0))")
+            assert scheduler.run_cycle(factory)=={'status':'busy'}
+    print('Scheduler integration passed: disabled, bounded execution, overlap guard')
     print('OLX maintenance integration passed: price, deactivate, no reactivation, disabled mode, ambiguous write')
     print('OLX status reconciliation passed: read-only payment/expiry and ambiguous submission recovery')
     print('Publication integration passed: queue, disabled mode, submission, ambiguous response and no duplicate retry')

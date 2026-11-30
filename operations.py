@@ -20,6 +20,12 @@ def positive_id(value):
         raise ValueError('Оберіть запис зі списку.')
     return int(value)
 
+def batch_ids(value):
+    raw = re.split(r'[\s,;]+', value.strip())
+    if not 1 <= len(raw) <= 100:
+        raise ValueError('Оберіть від 1 до 100 ID.')
+    return sorted(set(positive_id(x) for x in raw))
+
 def register(app, get_db):
     @bp.route('/operations/<section>', methods=['GET', 'POST'])
     def workspace(section):
@@ -75,6 +81,32 @@ def register(app, get_db):
                             flash('Ціну в локальному каталозі оновлено.', 'ok')
                         else:
                             preview = dict(product=product, sale=sale, rule=rule)
+                    elif section == 'publications' and action == 'bulk_draft':
+                        ids = batch_ids(request.form.get('ids',''))
+                        aid = positive_id(request.form.get('account_id'))
+                        category = str(positive_id(request.form.get('category_id')))
+                        if request.form.get('confirm')!='yes':
+                            raise ValueError('Підтвердьте спільну категорію для всіх товарів.')
+                        cur.execute('SELECT id FROM public.products WHERE id=ANY(%s) AND available IS TRUE AND currency=%s AND sale_price>0 ORDER BY id FOR UPDATE',(ids,'UAH'))
+                        if [r['id'] for r in cur.fetchall()] != ids:
+                            raise ValueError('Усі товари мають бути наявними та мати ціну в UAH.')
+                        cur.execute('SELECT id FROM public.olx_accounts WHERE id=%s AND active FOR UPDATE',(aid,))
+                        if not cur.fetchone():
+                            raise ValueError('Оберіть активний магазин.')
+                        cur.execute("""INSERT INTO public.publications (product_id,account_id,olx_category_id,status)
+                            SELECT p.id,%s,%s,'draft' FROM public.products p WHERE p.id=ANY(%s)
+                            AND NOT EXISTS (SELECT 1 FROM public.publications b WHERE b.product_id=p.id AND b.account_id=%s)""",(aid,category,ids,aid))
+                        flash(f'Створено чернеток: {cur.rowcount}. На OLX нічого не надіслано.', 'ok')
+                    elif section == 'publications' and action in ('bulk_maintenance_on','bulk_maintenance_off'):
+                        if request.form.get('confirm')!='yes':
+                            raise ValueError('Підтвердьте масову зміну налаштувань.')
+                        for pid in batch_ids(request.form.get('ids','')):
+                            olx_maintenance.set_enabled(cur,pid,action=='bulk_maintenance_on')
+                        flash('Масові налаштування збережено.', 'ok')
+                    elif section == 'queue' and action == 'bulk_cancel':
+                        for pid in batch_ids(request.form.get('ids','')):
+                            publish_queue.cancel(cur,pid)
+                        flash('Вибрані завдання скасовано.', 'ok')
                     elif section == 'publications' and action == 'draft':
                         pid, aid = (positive_id(request.form.get(k)) for k in ('product_id','account_id'))
                         category = str(positive_id(request.form.get('category_id')))
