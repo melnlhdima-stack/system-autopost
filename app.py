@@ -25,7 +25,7 @@ DB_PORT = os.getenv('DB_PORT', '5432').strip()
 DB_NAME = os.getenv('DB_NAME', 'postgres').strip()
 DB_USER = os.getenv('DB_USER', '').strip()
 DB_PASSWORD = os.getenv('DB_PASSWORD', '')
-VERSION = '1.8'
+VERSION = '2.3'
 CATALOG_PAGE_SIZE = 50
 
 def get_db():
