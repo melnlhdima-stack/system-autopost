@@ -425,7 +425,7 @@ def main():
         with patch.object(app, 'get_db', side_effect=factory), app.app.test_request_context():
             product = app.read_product(1)
         product.update(sku='AI-PROM-TEST', size='M')
-        result = dict(brand='', seo_title='Куртка зимова', keywords=', '.join(f'куртка {n}' for n in range(12)),
+        result = dict(brand='', seo_title='Куртка зимова', keywords=', '.join(f'куртка {n}' for n in range(30)),
                       description_html='<p onclick="bad()">Тепла &amp; легка</p>',
                       characteristics={'Сезон': 'Зима', 'Матеріал': None})
         message = SimpleNamespace(content=json.dumps(result), refusal=None)
@@ -448,6 +448,9 @@ def main():
         assert offer.findtext('vendor') == 'Україна' and offer.findtext('quantity_in_stock') == '3'
         assert offer.findtext('name') == result['seo_title']
         assert offer.findtext('keywords') == result['keywords']
+        assert offer.findtext('keywords_ua') == result['keywords']
+        assert offer.findtext('name_ua') == result['seo_title']
+        assert offer.findtext('description_ua') == '<p>Тепла &amp; легка</p>'
         assert [node.text for node in offer.findall('description')] == ['<p>Тепла &amp; легка</p>']
         assert offer.findtext("param[@name='Розмір']") == 'M'
         assert offer.findtext("param[@name='Сезон']") == 'Зима'
@@ -522,6 +525,21 @@ def main():
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
             screenshot_offer = next(offer for offer in offers if offer.get('id') == str(screenshot_id))
             assert screenshot_offer.findtext('price') == '550.00'
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute('''UPDATE autopost_ai.ai_enriched_products
+                               SET payload=(payload - 'content_version') || '{"seo_title":"Стара картка"}'::jsonb
+                               WHERE store_id=%s AND sku=%s''',
+                            (f'prom-feed:{sid}', prom_import_builder.sku_for(screenshot)))
+            def screenshot_from_feed():
+                offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+                return next(node for node in offers if node.get('id') == str(screenshot_id))
+
+            assert screenshot_from_feed().findtext('name') == 'Стара картка'
+            await app.prom_supplier_feeds.enrich_pending(factory, [screenshot], config['client'])
+            refreshed_offer = screenshot_from_feed()
+            assert refreshed_offer.findtext('name_ua') == result['seo_title']
+            assert len(refreshed_offer.findtext('keywords_ua').split(', ')) == 30
+            assert refreshed_offer.findtext('price') == '550.00'
 
 
     asyncio.run(verify_prom_enrichment())

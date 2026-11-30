@@ -41,6 +41,7 @@ def build_feed(products, portal_category_id=None):
         offer = SubElement(offers, 'offer', id=str(product['id']), available=str(available).lower())
         for tag, value in (
             ('name', enrichment['seo_title'] if enrichment else product['title']),
+            ('name_ua', enrichment['seo_title'] if enrichment else None),
             ('price', format(price, 'f')),
             ('currencyId', 'UAH'),
             ('categoryId', category_ids[category]),
@@ -48,12 +49,14 @@ def build_feed(products, portal_category_id=None):
             ('vendorCode', product['sku']),
             ('vendor', enrichment['brand'] if enrichment else product['brand']),
             ('keywords', enrichment['keywords'] if enrichment else None),
+            ('keywords_ua', enrichment['keywords'] if enrichment else None),
             ('description', product['description'] if not enrichment else None),
         ):
             if value:
                 SubElement(offer, tag).text = INVALID_XML.sub('', value)
         if enrichment:
-            SubElement(offer, 'description').text = f'{marker}:{len(descriptions)}'
+            for tag in ('description', 'description_ua'):
+                SubElement(offer, tag).text = f'{marker}:{len(descriptions)}'
             descriptions.append(enrichment['description_html'])
         if quantity is not None:
             SubElement(offer, 'quantity_in_stock').text = str(quantity if available else 0)
@@ -94,10 +97,10 @@ def build_feed(products, portal_category_id=None):
     if descriptions:
         # Replace only the generated description nodes. Split CDATA terminators safely.
         def cdata(match):
-            value = INVALID_XML.sub('', descriptions[int(match[1])])
-            return '<description><![CDATA[' + value.replace(']]>', ']]]]><![CDATA[>') + ']]></description>'
+            value = INVALID_XML.sub('', descriptions[int(match[2])])
+            return f'<{match[1]}><![CDATA[' + value.replace(']]>', ']]]]><![CDATA[>') + f']]></{match[1]}>'
 
-        xml = re.sub(rf'<description>{marker}:(\d+)</description>', cdata, xml)
+        xml = re.sub(rf'<(description(?:_ua)?)>{marker}:(\d+)</\1>', cdata, xml)
     return (b'<?xml version="1.0" encoding="UTF-8"?>\n'
             b'<!DOCTYPE yml_catalog SYSTEM "shops.dtd">\n'
             + xml.encode('utf-8'))
