@@ -21,10 +21,14 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+def request(url, headers, body=None):
+    message = Request(url, data=json.dumps(body).encode() if body is not None else None,
+                      headers={'Content-Type': 'application/json', **headers})
+    return build_opener(NoRedirect).open(message, timeout=12)
+
+
 def request_json(url, headers, body=None):
-    request = Request(url, data=json.dumps(body).encode() if body is not None else None,
-                      headers={'Accept': 'application/json', 'Content-Type': 'application/json', **headers})
-    with build_opener(NoRedirect).open(request, timeout=12) as response:
+    with request(url, {'Accept': 'application/json', **headers}, body) as response:
         return json.load(response)
 
 
@@ -37,7 +41,59 @@ def require(condition, message):
         raise ReleaseCheckError(message)
 
 
-def migrate(dsn, project_ref):
+CATALOG_COLUMNS = {
+    'products': ('id', 'supplier_id', 'external_id', 'title', 'sku', 'category', 'brand',
+                 'description', 'purchase_price', 'sale_price', 'currency', 'quantity',
+                 'available', 'images', 'attributes', 'source_url', 'updated_at'),
+    'suppliers': ('id', 'name', 'feed_url', 'source_type', 'active', 'sync_interval',
+                  'markup_percent', 'markup_fixed', 'markup_type', 'auto_sync', 'notes',
+                  'last_sync_at', 'updated_at'),
+    'publications': ('product_id', 'status'),
+    'olx_accounts': ('id',),
+}
+
+
+def check_catalog(cur, staging):
+    cur.execute("""
+        SELECT c.relname, a.attname, a.attnotnull, a.atttypid::regtype::text
+        FROM pg_catalog.pg_class c
+        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid
+        WHERE n.nspname = 'public' AND c.relname = ANY(%s)
+          AND c.relkind IN ('r', 'p') AND a.attnum > 0 AND NOT a.attisdropped
+    """, (list(CATALOG_COLUMNS),))
+    columns = {(table, column): (required, type_name) for table, column, required, type_name in cur}
+    for table, names in CATALOG_COLUMNS.items():
+        for name in names:
+            require((table, name) in columns, f'Missing catalog column: {table}.{name}')
+    for name, expected in {
+        'images': 'jsonb', 'attributes': 'jsonb', 'purchase_price': 'numeric',
+        'sale_price': 'numeric', 'quantity': 'integer', 'available': 'boolean',
+    }.items():
+        required, type_name = columns['products', name]
+        require(type_name == expected, f'Incompatible type: products.{name}')
+        if name not in ('images', 'attributes'):
+            require(not required, f'Column must allow NULL for AI drafts: products.{name}')
+    if not staging:
+        require(not columns['products', 'supplier_id'][0], 'Production supplier_id must already allow NULL')
+
+
+def apply_migrations(conn, staging):
+    with conn.cursor() as cur:
+        cur.execute("SET LOCAL statement_timeout = '10s'")
+        check_catalog(cur, staging)
+    conn.rollback()
+    filenames = ['002_ai_analysis_usage.sql']
+    if staging:
+        filenames.insert(0, '001_manual_catalog_products.sql')
+    for filename in filenames:
+        with conn.cursor() as cur:
+            cur.execute((ROOT / 'migrations' / filename).read_text())
+        conn.commit()
+        print(f'Migration {filename} verified and applied.', flush=True)
+
+
+def migrate(dsn, project_ref, staging):
     params = parse_dsn(dsn)
     host = params.get('host', '')
     user = params.get('user', '')
@@ -45,21 +101,9 @@ def migrate(dsn, project_ref):
             or (host.endswith('.pooler.supabase.com') and user.endswith('.' + project_ref)),
             'Database DSN does not match the approved project')
     require(not params.get('hostaddr') and not params.get('service'), 'Unexpected database routing parameters')
-    with closing(psycopg2.connect(dsn, sslmode='verify-full' if params.get('sslmode') == 'verify-full' else 'require', connect_timeout=10)) as conn:
-        with conn.cursor() as cur:
-            cur.execute("""
-                SELECT EXISTS (
-                    SELECT 1 FROM pg_attribute
-                    WHERE attrelid = to_regclass('public.products') AND attname = 'supplier_id'
-                      AND NOT attisdropped AND NOT attnotnull
-                ) AND to_regclass('public.suppliers') IS NOT NULL
-                  AND to_regclass('public.publications') IS NOT NULL
-                  AND to_regclass('public.olx_accounts') IS NOT NULL
-            """)
-            require(cur.fetchone()[0], 'Catalog schema is incompatible; no migration applied')
-            conn.rollback()
-            cur.execute((ROOT / 'migrations/002_ai_analysis_usage.sql').read_text())
-        conn.commit()
+    tls = 'verify-full' if params.get('sslmode') == 'verify-full' else 'require'
+    with closing(psycopg2.connect(dsn, sslmode=tls, connect_timeout=10)) as conn:
+        apply_migrations(conn, staging)
 
 
 def verify(url, headers):
@@ -70,6 +114,10 @@ def verify(url, headers):
             'Version or catalog statistics check failed')
     usage = request_json(url + '/ai-import/usage', headers)
     require(type(usage.get('attempts')) is int and type(usage.get('limit')) is int, 'AI accounting check failed')
+    with request(url + '/ai-import', headers) as response:
+        html = response.read(128 * 1024)
+    require(b'id="screenshot-form"' in html and b'id="ai-draft"' in html
+            and b'name="csrf"' in html, 'AI import form is unavailable')
 
 
 def main():
@@ -81,7 +129,8 @@ def main():
         require(re.fullmatch(r'[0-9a-f]{40}', sha), 'A full commit SHA is required')
         require(re.fullmatch(r'srv-[a-z0-9]+', service_id), 'Invalid Render service ID')
         require(re.fullmatch(r'[a-z0-9]{20}', project_ref), 'Invalid Supabase project reference')
-        if os.environ['RELEASE_TARGET'] == 'staging':
+        staging = os.environ['RELEASE_TARGET'] == 'staging'
+        if staging:
             production_service = os.environ['PRODUCTION_RENDER_SERVICE_ID']
             production_project = os.environ['PRODUCTION_SUPABASE_PROJECT_REF']
             require(re.fullmatch(r'srv-[a-z0-9]+', production_service)
@@ -108,8 +157,7 @@ def main():
         require(re.fullmatch(r'https://[a-z0-9-]+\.onrender\.com', url), 'Unexpected Render service URL')
 
         stage = 'database migration'
-        migrate(dsn, project_ref)
-        print('Migration 002 verified and applied.', flush=True)
+        migrate(dsn, project_ref, staging)
         stage = 'Render deploy'
         deploy = request_json(service_api + '/deploys', render_auth, {'commitId': sha})
         deploy_id = deploy.get('id', '')
@@ -136,7 +184,7 @@ def main():
                 if attempt == 3:
                     raise
                 time.sleep(5)
-        print('Health, database, version, catalog and AI accounting checks passed.')
+        print('Health, database, version, catalog, AI accounting and import form checks passed.')
         return 0
     except Exception as error:
         print(f'Release failed at {stage} ({type(error).__name__}).', file=sys.stderr)

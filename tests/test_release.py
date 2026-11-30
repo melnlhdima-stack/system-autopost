@@ -19,7 +19,11 @@ class ReleaseTests(unittest.TestCase):
 
     @patch.object(release, 'migrate')
     @patch.object(release, 'request_json')
-    def test_release_uses_expected_commit_and_read_only_checks(self, request, migrate):
+    @patch.object(release, 'request')
+    def test_release_uses_expected_commit_and_read_only_checks(self, form, request, migrate):
+        form.return_value.__enter__.return_value.read.return_value = (
+            b'<form id="screenshot-form"><input name="csrf"></form><form id="ai-draft"></form>'
+        )
         request.side_effect = [
             self.service, {'id': 'dep-test'}, {'status': 'live', 'commit': {'id': 'a' * 40}},
             {'status': 'ok'}, {'status': 'connected'},
@@ -28,7 +32,8 @@ class ReleaseTests(unittest.TestCase):
         ]
         with patch.dict(os.environ, self.configuration):
             self.assertEqual(release.main(), 0)
-        migrate.assert_called_once_with('fixture-only', 'b' * 20)
+        migrate.assert_called_once_with('fixture-only', 'b' * 20, True)
+        self.assertTrue(form.call_args.args[0].endswith('/ai-import'))
         self.assertEqual(request.call_args_list[1].args[2], {'commitId': 'a' * 40})
         self.assertTrue(all(len(call.args) == 2 for call in request.call_args_list[2:]))
 
