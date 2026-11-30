@@ -1,0 +1,66 @@
+"""Render optional Prom cover frames around a supplier photo."""
+from hashlib import sha256
+from io import BytesIO
+import json
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+FRAMES = {
+    'off': 'Без рамки',
+    'purple': 'Фіолетова',
+    'blue': 'Синьо-жовта',
+}
+BADGES = {
+    'dispatch': 'Швидка відправка',
+    'payment': 'Оплата при отриманні',
+    'no_prepayment': 'Відправка без передоплати',
+}
+FONT = Path(__file__).with_name('static') / 'fonts' / 'DejaVuSans-Bold.ttf'
+
+
+def settings(form):
+    frame = form.get('photo_frame', 'off')
+    selected = form.getlist('photo_badges')
+    if frame not in FRAMES or any(key not in BADGES for key in selected):
+        raise ValueError('Перевірте налаштування рамки фото.')
+    return frame, [key for key in BADGES if key in selected]
+
+
+def cover_source(images):
+    if isinstance(images, list):
+        return next((url for url in images if isinstance(url, str)
+                     and url.startswith(('https://', 'http://'))), None)
+    return None
+
+
+def revision(source, frame, badges):
+    return sha256(json.dumps([1, source, frame, badges]).encode()).hexdigest()[:24]
+
+
+def render(source, frame, badges):
+    with Image.open(BytesIO(source), formats=['JPEG', 'PNG', 'WEBP', 'GIF']) as original:
+        if original.width * original.height > 16_000_000:
+            raise ValueError('Photo exceeds pixel limit')
+        photo = ImageOps.exif_transpose(original).convert('RGBA')
+    photo.thumbnail((920 if badges else 1120, 1120), Image.Resampling.LANCZOS)
+    canvas = Image.new('RGB', (1200, 1200), 'white')
+    left = 600 - photo.width // 2 - (95 if badges else 0)
+    canvas.paste(photo, (left, 600 - photo.height // 2), photo)
+    draw = ImageDraw.Draw(canvas)
+    primary, accent = ('#6926DA', '#5420A7') if frame == 'purple' else ('#1739AC', '#F9D52E')
+    draw.rounded_rectangle((6, 6, 1193, 1193), radius=28, outline=primary, width=13)
+    draw.line((34, 26, 1165, 26), fill=accent, width=5)
+    font = ImageFont.truetype(str(FONT), 25)
+    for index, key in enumerate(badges):
+        lines = {
+            'dispatch': 'Швидка\nвідправка',
+            'payment': 'Оплата при\nотриманні',
+            'no_prepayment': 'Відправка без\nпередоплати',
+        }[key]
+        top = 910 - (len(badges) - index - 1) * 100
+        draw.rounded_rectangle((970, top, 1168, top + 88), radius=15, fill=primary)
+        draw.multiline_text((1069, top + 42), lines, font=font, fill='white', anchor='mm', align='center')
+    result = BytesIO()
+    canvas.save(result, 'JPEG', quality=90, optimize=True)
+    return result.getvalue()

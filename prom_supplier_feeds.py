@@ -8,6 +8,7 @@ from openai import AsyncOpenAI
 from psycopg2.extras import RealDictCursor
 
 from prom_export import build_feed
+from prom_photo_frames import cover_source, revision
 from prom_import_builder import CONTENT_VERSION, PromContentError, enrich_product_with_ai
 
 PRODUCTS = """
@@ -36,13 +37,20 @@ PRODUCTS = """
 """
 
 
-def read_feed(get_db, token):
+def read_feed(get_db, token, cover_url=None):
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT 1 FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
-        if not cur.fetchone():
+        cur.execute("SELECT photo_frame,photo_badges FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
+        config = cur.fetchone()
+        if not config:
             return None
         cur.execute(PRODUCTS + " AND f.token=%s AND c.payload IS NOT NULL AND price.sale_price>0 ORDER BY p.id", (token,))
         products = cur.fetchall()
+    if cover_url and config['photo_frame'] != 'off':
+        for product in products:
+            source = cover_source(product['images'])
+            if source and source.startswith('https://'):
+                version = revision(source, config['photo_frame'], config['photo_badges'])
+                product['images'] = [cover_url(product['id'], version), *product['images']]
     # An unfinished first import must not look like an empty supplier snapshot.
     return build_feed(products) if products else b''
 

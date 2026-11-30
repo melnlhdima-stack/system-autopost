@@ -244,7 +244,7 @@ def main():
             assert cur.fetchone() == ('101',)
             cur.execute("UPDATE publications SET olx_category_id='100' WHERE product_id=1")
             conn.commit()
-    fixture_feed = b'<yml_catalog><shop><offers><offer id="feed-1" available="true"><name>Feed item</name><price>100</price><currencyId>UAH</currencyId></offer></offers></shop></yml_catalog>'
+    fixture_feed = b'<yml_catalog><shop><offers><offer id="feed-1" available="true"><name>Feed item</name><picture>https://example.org/supplier.png</picture><price>100</price><currencyId>UAH</currencyId></offer></offers></shop></yml_catalog>'
     updated_feed = fixture_feed.replace(b'>100<', b'>200<').replace(b'available="true"', b'available="false"')
     with closing(psycopg2.connect(**db)) as conn, conn, conn.cursor() as cur:
         cur.execute("""INSERT INTO suppliers (name,feed_url,source_type,active,auto_sync,sync_interval,markup_type,markup_percent)
@@ -476,6 +476,25 @@ def main():
             assert pending[0]['enriched'] == 1 and create.await_count == 3
             offer = fromstring(c.get(path).data).find('./shop/offers/offer')
             assert offer.findtext('name') == result['seo_title_ru'] and offer.get('available') == 'false'
+            original_photos = [item.text for item in offer.findall('picture')]
+            assert original_photos and original_photos[0].startswith('https://')
+            framed = dict(form, photo_frame='purple', photo_badges=['dispatch', 'payment'])
+            assert c.post('/prom', headers=credentials, data=framed).status_code == 303
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            photos = [item.text for item in offer.findall('picture')]
+            assert photos[1:] == original_photos
+            cover_path = photos[0].split('/prom/', 1)[1]
+            photo = io.BytesIO()
+            Image.new('RGB', (100, 160), 'orange').save(photo, 'PNG')
+            with patch.object(app, 'download_feed', return_value=photo.getvalue()) as fetch:
+                cover = c.get('/prom/' + cover_path)
+                assert cover.status_code == 200 and cover.mimetype == 'image/jpeg'
+                assert Image.open(io.BytesIO(cover.data)).size == (1200, 1200)
+                fetch.assert_called_once()
+                assert c.get('/prom/' + cover_path.replace(token, 'x' * 43)).status_code == 404
+            assert c.post('/prom', headers=credentials, data=form).status_code == 303
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert [item.text for item in offer.findall('picture')] == original_photos
             replacement = fixture_feed.replace(b'feed-1', b'feed-2')
             app.supplier_sync.sync_one(factory, lambda _: replacement, app.parse_feed, sid)
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
