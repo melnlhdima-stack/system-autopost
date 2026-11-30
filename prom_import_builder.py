@@ -97,6 +97,10 @@ def sku_for(product):
     return sku or f"catalog:{product['id']}"
 
 
+class PromContentError(ValueError):
+    """A rejected response with a fixed, log-safe reason."""
+
+
 def normalize_language(data, suffix):
     title = ' '.join(data['seo_title' + suffix].split())
     if len(title) > TITLE_LIMIT:
@@ -111,9 +115,15 @@ def normalize_language(data, suffix):
     parser = DescriptionParser()
     parser.feed(data['description_html' + suffix])
     parser.close()
-    if (not title or len(phrases) < KEYWORD_COUNT or len(keywords) > KEYWORD_LIMIT
-            or not parser.result().strip()):
-        raise ValueError('OpenAI returned incomplete Prom.ua content')
+    language = 'ru' if suffix else 'uk'
+    if not title:
+        raise PromContentError(f'{language}_missing_title')
+    if len(phrases) < KEYWORD_COUNT:
+        raise PromContentError(f'{language}_too_few_keywords')
+    if len(keywords) > KEYWORD_LIMIT:
+        raise PromContentError(f'{language}_keywords_too_long')
+    if not parser.result().strip():
+        raise PromContentError(f'{language}_missing_description')
     return {
         'seo_title' + suffix: title,
         'keywords' + suffix: keywords,
@@ -181,7 +191,8 @@ async def enrich_product_with_ai(raw_product, store_config):
             )
             choice = response.choices[0]
             if choice.finish_reason != 'stop' or choice.message.refusal or not choice.message.content:
-                raise ValueError('OpenAI did not complete Prom.ua enrichment')
+                reason = 'truncated' if choice.finish_reason == 'length' else 'incomplete_response'
+                raise PromContentError(reason)
             data = normalize(json.loads(choice.message.content), default_brand)
             await asyncio.to_thread(save_cache, connection, store_id, sku, data)
             return data
