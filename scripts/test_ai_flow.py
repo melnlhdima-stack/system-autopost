@@ -428,6 +428,9 @@ def main():
         result = dict(brand='', seo_title='Куртка зимова', keywords=', '.join(f'куртка {n}' for n in range(30)),
                       description_html='<p onclick="bad()">Тепла &amp; легка</p>',
                       characteristics={'Сезон': 'Зима', 'Матеріал': None})
+        result.update(seo_title_ru='Зимняя куртка',
+                      keywords_ru=', '.join(f'куртка утеплённая {n}' for n in range(30)),
+                      description_html_ru='<p onclick="bad()">Тёплая &amp; лёгкая</p>')
         message = SimpleNamespace(content=json.dumps(result), refusal=None)
         create = AsyncMock(return_value=SimpleNamespace(choices=[
             SimpleNamespace(finish_reason='stop', message=message),
@@ -446,12 +449,12 @@ def main():
         assert create.await_count == 1 and b'<![CDATA[<p>' in payload and b'onclick' not in payload
         offer = fromstring(payload).find('./shop/offers/offer')
         assert offer.findtext('vendor') == 'Україна' and offer.findtext('quantity_in_stock') == '3'
-        assert offer.findtext('name') == result['seo_title']
-        assert offer.findtext('keywords') == result['keywords']
+        assert offer.findtext('name') == result['seo_title_ru']
+        assert offer.findtext('keywords') == result['keywords_ru']
         assert offer.findtext('keywords_ua') == result['keywords']
         assert offer.findtext('name_ua') == result['seo_title']
         assert offer.findtext('description_ua') == '<p>Тепла &amp; легка</p>'
-        assert [node.text for node in offer.findall('description')] == ['<p>Тепла &amp; легка</p>']
+        assert [node.text for node in offer.findall('description')] == ['<p>Тёплая &amp; лёгкая</p>']
         assert offer.findtext("param[@name='Розмір']") == 'M'
         assert offer.findtext("param[@name='Сезон']") == 'Зима'
         await prom_import_builder.enrich_product_with_ai(product, {**config, 'store_id': 'store-b'})
@@ -472,7 +475,7 @@ def main():
             pending = await app.prom_supplier_feeds.enrich_pending(factory, [{**supplied, 'default_brand': 'Україна'}], config['client'])
             assert pending[0]['enriched'] == 1 and create.await_count == 3
             offer = fromstring(c.get(path).data).find('./shop/offers/offer')
-            assert offer.findtext('name') == result['seo_title'] and offer.get('available') == 'false'
+            assert offer.findtext('name') == result['seo_title_ru'] and offer.get('available') == 'false'
             replacement = fixture_feed.replace(b'feed-1', b'feed-2')
             app.supplier_sync.sync_one(factory, lambda _: replacement, app.parse_feed, sid)
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
@@ -483,7 +486,7 @@ def main():
             pending = await app.prom_supplier_feeds.enrich_pending(factory, new_products, config['client'])
             assert pending[0]['enriched'] == 1
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
-            assert len(offers) == 2 and offers[1].findtext('name') == result['seo_title']
+            assert len(offers) == 2 and offers[1].findtext('name') == result['seo_title_ru']
             with closing(factory()) as conn, conn, conn.cursor() as cur:
                 cur.execute('UPDATE suppliers SET last_sync_at=NULL WHERE id=%s', (sid,))
             app.supplier_sync.sync_one(factory, lambda _: fixture_feed, app.parse_feed, sid, automatic=True)
@@ -527,7 +530,7 @@ def main():
             assert screenshot_offer.findtext('price') == '550.00'
             with closing(factory()) as conn, conn, conn.cursor() as cur:
                 cur.execute('''UPDATE autopost_ai.ai_enriched_products
-                               SET payload=(payload - 'content_version') || '{"seo_title":"Стара картка"}'::jsonb
+                               SET payload=(payload - 'content_version' - 'seo_title_ru' - 'keywords_ru' - 'description_html_ru') || '{"seo_title":"Стара картка"}'::jsonb
                                WHERE store_id=%s AND sku=%s''',
                             (f'prom-feed:{sid}', prom_import_builder.sku_for(screenshot)))
             def screenshot_from_feed():
