@@ -298,6 +298,10 @@ def main(backup_only=False):
                 time.sleep(5)
         print('Health, database, version, catalog, AI accounting and import form checks passed.')
         if staging:
+            stage = 'staging OLX read check'
+            olx_status = request_json(url + '/operations/olx/check', auth).get('status')
+            require(olx_status in {'ok', 'oauth_disabled', 'authorization_required'}, 'OLX read check failed')
+            print('Staging OLX read check: ' + olx_status)
             stage = 'staging catalog write checks'
             catalog_smoke(url, auth, NoRedirect())
         return 0

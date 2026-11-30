@@ -123,6 +123,31 @@ def category(token, category_id):
     return result
 
 
+def check_category_read(token):
+    """Read one leaf and its attribute definitions through the partner API."""
+    parent = None
+    seen = set()
+    for _ in range(6):
+        raw = categories(token, parent)
+        entries = raw.get('data') if isinstance(raw, dict) else raw
+        if not isinstance(entries, list):
+            break
+        nodes = [entry for entry in entries if isinstance(entry, dict)
+                 and type(entry.get('id')) is int and entry['id'] > 0 and entry['id'] not in seen]
+        if not nodes:
+            break
+        leaf = next((entry for entry in nodes if entry.get('is_leaf') is True), None)
+        parent = (leaf or nodes[0])['id']
+        seen.add(parent)
+        if leaf:
+            raw = category_attributes(token, parent)
+            definitions = raw.get('data') if isinstance(raw, dict) else raw
+            if isinstance(definitions, list) and all(isinstance(entry, dict) for entry in definitions):
+                return parent
+            break
+    raise OLXError('Unable to verify OLX categories and attributes')
+
+
 def validate_category(token, payload):
     """Fail closed on non-leaf categories and missing mandatory attributes."""
     cid = payload['category_id']

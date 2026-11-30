@@ -103,7 +103,7 @@ class ReleaseTests(unittest.TestCase):
             self.service, {'id': 'dep-test'}, {'status': 'live', 'commit': {'id': 'a' * 40}},
             {'status': 'ok'}, {'status': 'connected'},
             {'version': '2.3', 'statistics': {'database_connected': True}},
-            {'attempts': 0, 'limit': 20},
+            {'attempts': 0, 'limit': 20}, {'status': 'ok'},
         ]
         with patch.dict(os.environ, self.configuration):
             self.assertEqual(release.main(), 0)

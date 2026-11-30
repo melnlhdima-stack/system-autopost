@@ -216,6 +216,11 @@ def main():
         category = {'id': 101, 'name': 'Тестова категорія', 'is_leaf': True}
         attributes = [{'code': 'condition', 'validation': {'required': True},
                        'values': [{'code': 'new', 'label': 'Новий'}]}]
+        with patch('olx_api.categories', return_value={'data': [category]}), \
+                patch('olx_api.category_attributes', return_value={'data': attributes}) as check_attributes:
+            assert c.get('/operations/olx/check').status_code == 401
+            assert c.get('/operations/olx/check', headers=credentials).json == {'status': 'ok', 'category_id': 101}
+            check_attributes.assert_called_once_with('fixture-access', 101)
         with patch('olx_api.categories', return_value={'data': [category]}) as categories, \
                 patch('olx_api.category', return_value=category) as detail, \
                 patch('olx_api.category_attributes', return_value={'data': attributes}):

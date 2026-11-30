@@ -11,7 +11,7 @@ import olx_auth
 import publish_queue
 import olx_maintenance
 from psycopg2.extras import RealDictCursor
-from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
+from flask import Blueprint, abort, flash, jsonify, redirect, render_template, request, session, url_for
 
 bp = Blueprint('operations', __name__)
 PAGES = {'accounts': 'OLX-акаунти', 'pricing': 'Ціноутворення',
@@ -29,6 +29,28 @@ def batch_ids(value):
     return sorted(set(positive_id(x) for x in raw))
 
 def register(app, get_db):
+    @bp.get('/operations/olx/check')
+    def olx_check():
+        if not olx_auth.configured():
+            return jsonify(status='oauth_disabled')
+        try:
+            _, _, _, cipher = olx_auth.configuration()
+            with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""SELECT a.id, c.external_user_id, c.encrypted_tokens
+                    FROM public.olx_accounts a JOIN autopost_ai.olx_connections c ON c.account_id=a.id
+                    WHERE a.active IS TRUE AND a.status='connected' AND c.expires_at>now()
+                    ORDER BY c.expires_at DESC, a.id LIMIT 1""")
+                link = cur.fetchone()
+            if not link:
+                return jsonify(status='authorization_required')
+            token = olx_auth.unseal(cipher, link['encrypted_tokens'], link['id'],
+                                    link['external_user_id'])['access_token']
+            category_id = olx_api.check_category_read(token)
+        except (olx_api.OLXError, InvalidToken, KeyError, ValueError, RuntimeError, psycopg2.Error) as exc:
+            app.logger.warning('OLX read check failed: %s', type(exc).__name__)
+            return jsonify(status='read_failed'), 502
+        return jsonify(status='ok', category_id=category_id)
+
     @bp.route('/operations/drafts/<int:publication_id>/category', methods=['GET', 'POST'])
     def draft_category(publication_id):
         session.setdefault('csrf', secrets.token_hex(32))
