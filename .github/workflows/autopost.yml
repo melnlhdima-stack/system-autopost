@@ -36,7 +36,7 @@ jobs:
           python-version: '3.12'
       - run: python -m pip install -r requirements.txt
       - run: |
-          python -m compileall -q app.py ai_import.py ai_usage.py operations.py pricing.py olx_maintenance.py olx_api.py olx_auth.py publish_queue.py publish_worker.py supplier_sync.py sync_worker.py scheduler.py scripts
+          python -m compileall -q app.py ai_import.py ai_usage.py operations.py pricing.py olx_maintenance.py olx_api.py olx_auth.py publish_queue.py publish_worker.py supplier_sync.py sync_worker.py scheduler.py prom_import_builder.py prom_export.py prom_supplier_feeds.py scripts
           node --check static/ai-import.js
           python -m unittest discover -s tests -v
       - run: python scripts/test_ai_flow.py

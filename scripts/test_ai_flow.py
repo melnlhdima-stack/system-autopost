@@ -2,6 +2,10 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 import io
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 from cryptography.fernet import Fernet
@@ -23,6 +27,7 @@ import app
 import publish_queue
 import scheduler
 import olx_maintenance
+import prom_import_builder
 from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
 from scripts.release_checks import catalog_smoke
 from werkzeug.serving import make_server
@@ -416,6 +421,110 @@ def main():
         assert offer.findtext('portal_category_id') == '123'
         assert c.get('/products/1/prom.xml?portal_category_id=-1', headers=credentials).status_code == 422
         assert c.get('/products/999999/prom.xml', headers=credentials).status_code == 404
+    async def verify_prom_enrichment():
+        with patch.object(app, 'get_db', side_effect=factory), app.app.test_request_context():
+            product = app.read_product(1)
+        product.update(sku='AI-PROM-TEST', size='M')
+        result = dict(brand='', seo_title='Куртка зимова', keywords=', '.join(f'куртка {n}' for n in range(12)),
+                      description_html='<p onclick="bad()">Тепла &amp; легка</p>',
+                      characteristics={'Сезон': 'Зима', 'Матеріал': None})
+        message = SimpleNamespace(content=json.dumps(result), refusal=None)
+        create = AsyncMock(return_value=SimpleNamespace(choices=[
+            SimpleNamespace(finish_reason='stop', message=message),
+        ]))
+        config = dict(store_id='store-a', default_brand='Україна', get_db=factory,
+                      semaphore=asyncio.Semaphore(10),
+                      client=SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create))))
+        first, second = await asyncio.gather(
+            prom_import_builder.enrich_product_with_ai(product, config),
+            prom_import_builder.enrich_product_with_ai(product, config),
+        )
+        assert first == second and create.await_count == 1
+        assert create.await_args.kwargs['response_format']['type'] == 'json_schema'
+        refreshed = {**product, 'quantity': 3, 'available': True}
+        payload = await prom_import_builder.build_import([refreshed], config)
+        assert create.await_count == 1 and b'<![CDATA[<p>' in payload and b'onclick' not in payload
+        offer = fromstring(payload).find('./shop/offers/offer')
+        assert offer.findtext('vendor') == 'Україна' and offer.findtext('quantity_in_stock') == '3'
+        assert offer.findtext('name') == result['seo_title']
+        assert offer.findtext('keywords') == result['keywords']
+        assert [node.text for node in offer.findall('description')] == ['<p>Тепла &amp; легка</p>']
+        assert offer.findtext("param[@name='Розмір']") == 'M'
+        assert offer.findtext("param[@name='Сезон']") == 'Зима'
+        await prom_import_builder.enrich_product_with_ai(product, {**config, 'store_id': 'store-b'})
+        assert create.await_count == 2
+
+        with patch.object(app, 'get_db', side_effect=factory):
+            c = client()
+            form = dict(csrf='fixture-csrf', supplier_id=str(sid), default_brand='Україна', full_snapshot='yes')
+            assert c.post('/prom', headers=credentials, data=form).status_code == 303
+            with closing(factory()) as conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+                cur.execute('SELECT token FROM autopost_ai.prom_supplier_feeds WHERE supplier_id=%s', (sid,))
+                token = cur.fetchone()['token']
+                cur.execute('SELECT * FROM public.products WHERE supplier_id=%s', (sid,))
+                supplied = cur.fetchone()
+            path = f'/prom/feeds/{token}.xml'
+            assert c.get(path).status_code == 503
+            assert c.get('/prom/feeds/' + 'x' * 43 + '.xml').status_code == 404
+            pending = await app.prom_supplier_feeds.enrich_pending(factory, [{**supplied, 'default_brand': 'Україна'}], config['client'])
+            assert pending[0]['enriched'] == 1 and create.await_count == 3
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.findtext('name') == result['seo_title'] and offer.get('available') == 'false'
+            replacement = fixture_feed.replace(b'feed-1', b'feed-2')
+            app.supplier_sync.sync_one(factory, lambda _: replacement, app.parse_feed, sid)
+            offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+            assert len(offers) == 1 and offers[0].findtext('quantity_in_stock') == '0'
+            with closing(factory()) as conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+                cur.execute(app.prom_supplier_feeds.PRODUCTS + ' AND c.payload IS NULL AND f.supplier_id=%s', (sid,))
+                new_products = cur.fetchall()
+            pending = await app.prom_supplier_feeds.enrich_pending(factory, new_products, config['client'])
+            assert pending[0]['enriched'] == 1
+            offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+            assert len(offers) == 2 and offers[1].findtext('name') == result['seo_title']
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute('UPDATE suppliers SET last_sync_at=NULL WHERE id=%s', (sid,))
+            app.supplier_sync.sync_one(factory, lambda _: fixture_feed, app.parse_feed, sid, automatic=True)
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.get('available') == 'true' and offer.find('quantity_in_stock') is None
+            assert c.post('/prom', headers=credentials, data=dict(
+                csrf='fixture-csrf', supplier_name='Direct feed', source_url='https://example.org/feed.yml',
+                default_brand='Україна', sync_interval='15',
+            )).status_code == 303
+            assert b'Direct feed' in c.get('/prom', headers=credentials).data
+            assert c.post('/prom', headers=credentials, data=form).status_code == 303
+            assert c.get(path).status_code == 200 and create.await_count == 4
+            prices_path = f'/prom/feeds/{sid}/prices'
+            assert c.get(prices_path).status_code == 401
+            assert c.get(prices_path, headers=credentials).status_code == 200
+            def set_price(action, **values):
+                return c.post(prices_path, headers=credentials,
+                              data=dict(csrf='fixture-csrf', action=action, **values))
+
+            assert set_price('markup', markup_percent='25', markup_fixed='10').status_code == 303
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.findtext('price') == '135.00'
+            assert set_price('product', product_id=str(supplied['id']), price='199.99').status_code == 303
+            replacement_price = fixture_feed.replace(b'>100<', b'>300<')
+            app.supplier_sync.sync_one(factory, lambda _: replacement_price, app.parse_feed, sid)
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.findtext('price') == '199.99'
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute("""INSERT INTO public.products (title,external_id,currency,available,sale_price)
+                           VALUES ('Товар зі скриншота','ai-prom-fixture','UAH',true,500) RETURNING id""")
+                screenshot_id = cur.fetchone()[0]
+            assert set_price('product', product_id=str(screenshot_id), price='550').status_code == 303
+            with closing(factory()) as conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+                cur.execute(app.prom_supplier_feeds.PRODUCTS + ' AND p.id=%s AND f.supplier_id=%s',
+                            (screenshot_id, sid))
+                screenshot = cur.fetchone()
+            assert screenshot['sale_price'] == 550 and screenshot['prom_ai'] is None
+            await app.prom_supplier_feeds.enrich_pending(factory, [screenshot], config['client'])
+            offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+            screenshot_offer = next(offer for offer in offers if offer.get('id') == str(screenshot_id))
+            assert screenshot_offer.findtext('price') == '550.00'
+
+
+    asyncio.run(verify_prom_enrichment())
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')
     print('OLX maintenance integration passed: price, deactivate, no reactivation, disabled mode, ambiguous write')

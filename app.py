@@ -13,6 +13,7 @@ import operations
 import olx_auth
 import supplier_sync
 import prom_export
+import prom_supplier_feeds
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -51,7 +52,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health':
+    if request.path == '/health' or request.endpoint == 'prom_supplier_feed':
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -165,9 +166,140 @@ def product_photo_url(value):
 app.jinja_env.filters['product_photo_url'] = product_photo_url
 
 
-@app.get('/prom')
+@app.route('/prom', methods=['GET', 'POST'])
 def prom_workspace():
-    return render_template('index.html', page='prom')
+    session.setdefault('csrf', secrets.token_hex(32))
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if request.method == 'POST':
+                supplier_id = request.form.get('supplier_id')
+                brand = request.form.get('default_brand', '').strip()
+                if not brand or len(brand) > 100 or '\x00' in brand:
+                    raise ValueError('Вкажіть бренд за замовчуванням.')
+                if supplier_id:
+                    sid = operations.positive_id(supplier_id)
+                    cur.execute("""UPDATE public.suppliers SET auto_sync=true
+                        WHERE id=%s AND active IS TRUE AND source_type IN ('xml','yml') AND feed_url IS NOT NULL
+                        RETURNING id""", (sid,))
+                    if not cur.fetchone():
+                        raise ValueError('Оберіть активного постачальника з XML/YML-посиланням.')
+                else:
+                    name = request.form.get('supplier_name', '').strip()
+                    source = request.form.get('source_url', '').strip()
+                    interval = int(request.form.get('sync_interval', '15'))
+                    parsed = urlsplit(source)
+                    if not name or len(name) > 200 or '\x00' in name or not 5 <= interval <= 10080:
+                        raise ValueError('Перевірте назву постачальника та інтервал оновлення.')
+                    if (len(source) > 4096 or any(char.isspace() for char in source)
+                            or parsed.scheme != 'https' or not parsed.hostname
+                            or parsed.username is not None or parsed.password is not None
+                            or parsed.port not in (None, 443) or parsed.fragment):
+                        raise ValueError('Вкажіть публічне HTTPS-посилання на прайс XML/YML.')
+                    cur.execute("""INSERT INTO public.suppliers
+                        (name,feed_url,source_type,active,auto_sync,sync_interval,markup_type,markup_percent,markup_fixed)
+                        VALUES (%s,%s,'yml',true,true,%s,'percent',0,0) RETURNING id""",
+                        (name, source, interval))
+                    sid = cur.fetchone()['id']
+                cur.execute("""INSERT INTO autopost_ai.prom_supplier_feeds
+                    (supplier_id,token,default_brand,full_snapshot) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (supplier_id) DO UPDATE
+                    SET default_brand=EXCLUDED.default_brand,full_snapshot=EXCLUDED.full_snapshot""",
+                    (sid, secrets.token_urlsafe(32), brand, request.form.get('full_snapshot') == 'yes'))
+                flash('Налаштування фіда збережено.', 'ok')
+                return redirect(url_for('prom_workspace'), code=303)
+            cur.execute("""SELECT s.id,s.name,f.token,f.default_brand,f.full_snapshot,s.last_sync_at,
+                          (SELECT count(*) FROM public.products p
+                           JOIN autopost_ai.ai_enriched_products c
+                             ON c.store_id='prom-feed:' || p.supplier_id::text
+                            AND c.sku=COALESCE(NULLIF(btrim(p.sku),''),'catalog:' || p.id::text)
+                           WHERE p.supplier_id=s.id AND p.currency='UAH' AND p.sale_price>0) AS ready
+                          FROM public.suppliers s LEFT JOIN autopost_ai.prom_supplier_feeds f ON f.supplier_id=s.id
+                          WHERE s.active IS TRUE AND s.source_type IN ('xml','yml') AND s.feed_url IS NOT NULL
+                          ORDER BY s.name,s.id""")
+            suppliers = cur.fetchall()
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('prom_workspace'), code=303)
+    except (psycopg2.Error, RuntimeError) as exc:
+        app.logger.warning('Prom supplier workspace failed: %s', type(exc).__name__)
+        return render_template('index.html', page='prom', feed_error=True), 503
+    return render_template('index.html', page='prom', feed_suppliers=suppliers, csrf=session['csrf'])
+
+
+@app.route('/prom/feeds/<int:supplier_id>/prices', methods=['GET', 'POST'])
+def prom_prices(supplier_id):
+    session.setdefault('csrf', secrets.token_hex(32))
+    page = min(10000, max(1, request.args.get('p', 1, type=int)))
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT f.markup_percent,f.markup_fixed,s.name
+                FROM autopost_ai.prom_supplier_feeds f JOIN public.suppliers s ON s.id=f.supplier_id
+                WHERE f.supplier_id=%s AND s.active IS TRUE""", (supplier_id,))
+            feed = cur.fetchone()
+            if not feed:
+                abort(404)
+            if request.method == 'POST':
+                action = request.form.get('action')
+                if action == 'markup':
+                    raw_percent = request.form.get('markup_percent', '').strip()
+                    percent = operations.number(raw_percent, '10000') if raw_percent else None
+                    fixed = operations.number(request.form.get('markup_fixed') or '0')
+                    if percent is None and fixed:
+                        raise ValueError('Вкажіть відсоток націнки. Для фіксованої суми введіть 0%.')
+                    cur.execute("""UPDATE autopost_ai.prom_supplier_feeds SET markup_percent=%s,markup_fixed=%s
+                                   WHERE supplier_id=%s""", (percent, fixed, supplier_id))
+                elif action == 'product':
+                    product_id = operations.positive_id(request.form.get('product_id'))
+                    raw_price = request.form.get('price', '').strip()
+                    price = operations.number(raw_price) if raw_price else None
+                    if price is not None and price <= 0:
+                        raise ValueError('Ціна має бути більшою за нуль.')
+                    cur.execute("""SELECT 1 FROM public.products WHERE id=%s AND currency='UAH'
+                              AND (supplier_id=%s OR external_id LIKE 'ai-%%') FOR UPDATE""",
+                                (product_id, supplier_id))
+                    if not cur.fetchone():
+                        raise ValueError('Оберіть товар цього постачальника або товар зі скриншота.')
+                    cur.execute("""INSERT INTO autopost_ai.prom_feed_products (supplier_id,product_id,price)
+                                   VALUES (%s,%s,%s) ON CONFLICT (supplier_id,product_id)
+                                   DO UPDATE SET price=EXCLUDED.price""", (supplier_id, product_id, price))
+                else:
+                    abort(400)
+                flash('Зміни для фіда Prom.ua збережено.', 'ok')
+                return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
+            cur.execute(prom_supplier_feeds.PRODUCTS + ' AND f.supplier_id=%s ORDER BY p.id LIMIT 51 OFFSET %s',
+                        (supplier_id, (page-1)*50))
+            rows = cur.fetchall()
+            cur.execute("""SELECT p.id,p.title FROM public.products p
+                WHERE p.external_id LIKE 'ai-%%' AND p.currency='UAH'
+                AND NOT EXISTS (SELECT 1 FROM autopost_ai.prom_feed_products o
+                                WHERE o.supplier_id=%s AND o.product_id=p.id)
+                ORDER BY p.id DESC LIMIT 100""", (supplier_id,))
+            screenshots = cur.fetchall()
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
+    except (psycopg2.Error, RuntimeError) as exc:
+        app.logger.warning('Prom prices unavailable: %s', type(exc).__name__)
+        abort(503)
+    return render_template('index.html', page='prom-prices', feed=feed, supplier_id=supplier_id,
+                           products=rows[:50], screenshots=screenshots, page_no=page,
+                           has_next=len(rows)>50, csrf=session['csrf'])
+
+
+@app.get('/prom/feeds/<token>.xml')
+def prom_supplier_feed(token):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        abort(404)
+    try:
+        payload = prom_supplier_feeds.read_feed(get_db, token)
+    except (psycopg2.Error, RuntimeError, ValueError) as exc:
+        app.logger.warning('Prom supplier feed unavailable: %s', type(exc).__name__)
+        abort(503)
+    if payload is None:
+        abort(404)
+    if not payload:
+        return Response('Фід ще готується.', status=503, headers={'Retry-After': '300'})
+    return Response(payload, mimetype='application/xml')
 
 
 @app.get('/products/prom.xml', endpoint='prom_catalog')
@@ -593,6 +725,7 @@ def delete_product(product_id):
             if cur.fetchone() is not None:
                 flash('Товар має пов’язані публікації. Видалення скасовано.', 'error')
                 return redirect(url_for('product_detail', product_id=product_id))
+            cur.execute('DELETE FROM autopost_ai.prom_feed_products WHERE product_id = %s', (product_id,))
             cur.execute('DELETE FROM public.products WHERE id = %s', (product_id,))
     except psycopg2.IntegrityError:
         flash('Товар має пов’язані записи. Видалення скасовано.', 'error')
