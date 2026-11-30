@@ -1,6 +1,7 @@
 """Local operations workspace. No external OLX calls or paid actions."""
 from contextlib import closing
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from pricing import number, price_for
 import re
 import secrets
 import psycopg2
@@ -13,34 +14,10 @@ bp = Blueprint('operations', __name__)
 PAGES = {'accounts': 'OLX-акаунти', 'pricing': 'Ціноутворення',
          'publications': 'Публікації', 'sync': 'Синхронізація', 'queue': 'Автопостинг'}
 
-def number(value, maximum='99999999.99'):
-    try:
-        d = Decimal(str(value).replace(',', '.'))
-        if d.is_finite() and 0 <= d <= Decimal(maximum):
-            return d.quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
-    except (InvalidOperation, ValueError):
-        pass
-    raise ValueError('Некоректне числове значення.')
-
 def positive_id(value):
     if not re.fullmatch(r'[1-9][0-9]{0,18}', str(value)) or int(value) >= 2**63:
         raise ValueError('Оберіть запис зі списку.')
     return int(value)
-
-def price_for(cost, rules, supplier_id):
-    cost = number(cost)
-    eligible = [r for r in rules if r['active'] and
-                r['supplier_id'] in (None, supplier_id) and
-                (r['min_price'] is None or cost >= r['min_price']) and
-                (r['max_price'] is None or cost <= r['max_price'])]
-    # Supplier-specific rules override global rules. Ambiguous tiers fail closed.
-    specific = [r for r in eligible if r['supplier_id'] is not None]
-    eligible = specific or eligible
-    if len(eligible) != 1:
-        raise ValueError('Потрібне рівно одне відповідне правило ціни.')
-    r = eligible[0]
-    return number(cost * (1 + number(r['markup_percent'] or 0, '100000') / 100)
-                  + number(r['markup_fixed'] or 0)), r['name']
 
 def register(app, get_db):
     @bp.route('/operations/<section>', methods=['GET', 'POST'])
@@ -48,7 +25,7 @@ def register(app, get_db):
         if section not in PAGES:
             abort(404)
         session.setdefault('csrf', secrets.token_hex(32))
-        rows, accounts, products, suppliers, preview, error = [], [], [], [], None, None
+        rows, accounts, products, suppliers, sync_history, preview, error = [], [], [], [], [], None, None
         try:
             with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
                 if request.method == 'POST':
@@ -127,10 +104,13 @@ def register(app, get_db):
                 elif section == 'pricing':
                     cur.execute('SELECT r.*,s.name AS supplier_name FROM public.pricing_rules r LEFT JOIN public.suppliers s ON s.id=r.supplier_id ORDER BY r.id DESC LIMIT 500')
                 elif section in ('publications','queue'):
-                    cur.execute("SELECT b.id,b.status,b.olx_category_id,b.olx_ad_id,p.title,p.available,p.sale_price,a.name AS account_name,a.active AS account_active,a.status AS account_status,j.state AS job_state,j.scheduled_at FROM public.publications b JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id LEFT JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id ORDER BY b.id DESC LIMIT 500")
+                    cur.execute("SELECT b.id,b.status,b.olx_category_id,b.olx_ad_id,p.title,p.available,p.sale_price,a.name AS account_name,a.active AS account_active,a.status AS account_status,j.state AS job_state,j.scheduled_at,j.remote_status FROM public.publications b JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id LEFT JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id ORDER BY b.id DESC LIMIT 500")
                 else:
                     cur.execute("SELECT id,name,source_type,active,auto_sync,sync_interval,last_sync_at,(active IS TRUE AND auto_sync IS TRUE AND source_type IN ('xml','yml') AND (last_sync_at IS NULL OR last_sync_at + make_interval(mins=>COALESCE(sync_interval,240)) <= NOW())) AS due FROM public.suppliers ORDER BY id DESC LIMIT 500")
                 rows = cur.fetchall()
+                if section == 'sync':
+                    cur.execute('SELECT l.status,l.total_products,l.added_products,l.updated_products,l.error_count,l.finished_at,s.name FROM public.sync_logs l LEFT JOIN public.suppliers s ON s.id=l.supplier_id ORDER BY l.finished_at DESC NULLS LAST LIMIT 100')
+                    sync_history = cur.fetchall()
                 if section in ('pricing','publications'):
                     cur.execute('SELECT id,title,sale_price FROM public.products ORDER BY id DESC LIMIT 500')
                     products = cur.fetchall()
@@ -148,5 +128,5 @@ def register(app, get_db):
             error = 'Не вдалося прочитати або зберегти дані.'
         return render_template('index.html', page='operations', section=section, heading=PAGES[section],
                                rows=rows, accounts=accounts, products=products, suppliers=suppliers,
-                               preview=preview, error=error, csrf=session['csrf'], oauth_ready=olx_auth.configured()), (503 if error else 200)
+                               sync_history=sync_history, preview=preview, error=error, csrf=session['csrf'], oauth_ready=olx_auth.configured()), (503 if error else 200)
     app.register_blueprint(bp)

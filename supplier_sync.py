@@ -2,6 +2,7 @@
 from contextlib import closing
 import logging
 import os
+from pricing import price_for
 
 from psycopg2.extras import RealDictCursor, execute_batch
 
@@ -30,6 +31,8 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
                     return dict(status='skipped', added=0, updated=0)
             started = True
             rows = parse(download(supplier['feed_url']), supplier)
+            cur.execute('SELECT * FROM public.pricing_rules WHERE active AND (supplier_id IS NULL OR supplier_id=%s)', (sid,))
+            rules = cur.fetchall()
             cur.execute("""SELECT external_id,id FROM public.products
                 WHERE supplier_id=%s AND external_id IS NOT NULL""", (sid,))
             existing = {}
@@ -41,6 +44,8 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
             # are preserved during scheduled price/availability updates.
             additions, updates = [], []
             for row in rows:
+                sale, _ = price_for(row[7], rules, sid, fallback=row[8])
+                row = row[:8] + (sale,) + row[9:]
                 pid = existing.get(row[1])
                 if pid is None:
                     additions.append(row)

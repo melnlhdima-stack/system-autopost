@@ -235,7 +235,7 @@ def main():
         raise AssertionError('Invalid XML must fail')
     with closing(factory()) as conn, conn.cursor() as cur:
         cur.execute("SELECT title,purchase_price,sale_price,available,quantity FROM products WHERE supplier_id=%s", (sid,))
-        assert cur.fetchall() == [('Local SEO',200,250,False,None)]
+        assert cur.fetchall() == [('Local SEO',200,260,False,None)]
         cur.execute("SELECT status,count(*) FROM sync_logs WHERE supplier_id=%s GROUP BY status ORDER BY status", (sid,))
         assert cur.fetchall() == [('error',1),('success',2)]
     with closing(factory()) as conn, conn, conn.cursor() as cur:
