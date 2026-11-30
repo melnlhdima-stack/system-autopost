@@ -87,7 +87,7 @@ def apply_migrations(conn, staging):
         cur.execute("SET LOCAL statement_timeout = '10s'")
         check_catalog(cur, staging)
     conn.rollback()
-    filenames = ['002_ai_analysis_usage.sql']
+    filenames = ['002_ai_analysis_usage.sql', '003_olx_connections.sql', '004_olx_publish_jobs.sql', '005_olx_maintenance.sql']
     if staging:
         filenames.insert(0, '001_manual_catalog_products.sql')
     for filename in filenames:
@@ -180,7 +180,7 @@ def verify(url, headers):
     require(request_json(url + '/health', {}).get('status') == 'ok', 'Health check failed')
     require(request_json(url + '/api/database', headers).get('status') == 'connected', 'Database check failed')
     status = request_json(url + '/api/status', headers)
-    require(status.get('version') == '1.8' and status.get('statistics', {}).get('database_connected'),
+    require(status.get('version') == '2.3' and status.get('statistics', {}).get('database_connected'),
             'Version or catalog statistics check failed')
     usage = request_json(url + '/ai-import/usage', headers)
     require(type(usage.get('attempts')) is int and type(usage.get('limit')) is int, 'AI accounting check failed')
@@ -188,6 +188,10 @@ def verify(url, headers):
         html = response.read(128 * 1024)
     require(b'id="screenshot-form"' in html and b'id="ai-draft"' in html
             and b'name="csrf"' in html, 'AI import form is unavailable')
+    for section in ('accounts', 'pricing', 'publications', 'sync', 'queue'):
+        with request(url + '/operations/' + section, headers) as response:
+            body = response.read(512 * 1024)
+        require(b'name="csrf"' in body or 'Записи'.encode('utf-8') in body, 'Operations page unavailable: ' + section)
 
 
 def main(backup_only=False):
@@ -294,6 +298,10 @@ def main(backup_only=False):
                 time.sleep(5)
         print('Health, database, version, catalog, AI accounting and import form checks passed.')
         if staging:
+            stage = 'staging OLX read check'
+            olx_status = request_json(url + '/operations/olx/check', auth).get('status')
+            require(olx_status in {'ok', 'oauth_disabled', 'authorization_required'}, 'OLX read check failed')
+            print('Staging OLX read check: ' + olx_status)
             stage = 'staging catalog write checks'
             catalog_smoke(url, auth, NoRedirect())
         return 0

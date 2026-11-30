@@ -9,6 +9,9 @@ from urllib.parse import urlsplit
 import psycopg2
 import ai_import
 import ai_usage
+import operations
+import olx_auth
+import supplier_sync
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -22,7 +25,7 @@ DB_PORT = os.getenv('DB_PORT', '5432').strip()
 DB_NAME = os.getenv('DB_NAME', 'postgres').strip()
 DB_USER = os.getenv('DB_USER', '').strip()
 DB_PASSWORD = os.getenv('DB_PASSWORD', '')
-VERSION = '1.8'
+VERSION = '2.3'
 CATALOG_PAGE_SIZE = 50
 
 def get_db():
@@ -43,7 +46,7 @@ def get_statistics():
     return stats
 
 def olx_configured():
-    return bool(os.getenv('OLX_CLIENT_ID') and os.getenv('OLX_CLIENT_SECRET'))
+    return olx_auth.configured()
 
 @app.before_request
 def protect_application():
@@ -139,10 +142,6 @@ def database_status():
     except Exception as error:
         app.logger.error('Database connection failed: %s', type(error).__name__)
         return jsonify(status='error', database='not connected', version=VERSION), 503
-
-@app.route('/auth/olx/callback')
-def olx_callback():
-    return 'System AutoPost: OLX authorization is not configured yet.', 200
 
 @app.route('/api/status')
 def api_status():
@@ -657,11 +656,15 @@ def parse_feed(data, supplier):
             raise ValueError('Некоректна ціна товару.')
         sale = price + (Decimal(supplier['markup_fixed'] or 0) if supplier['markup_type']=='fixed' else price*Decimal(supplier['markup_percent'] or 0)/100)
         qty_text = val('quantity_in_stock','quantity','stock_quantity')
-        available = o.get('available','').lower() in ('true','1','yes')
-        qty = int(qty_text) if qty_text else 0
-        if qty<0: raise ValueError('Некоректний залишок.')
-        if qty_text and qty==0: available=False
-        if not o.get('available') and qty>0: available=True
+        raw_available = o.get('available', '').strip().lower()
+        if raw_available not in ('','true','1','yes','false','0','no'):
+            raise ValueError('Некоректна ознака наявності.')
+        available = raw_available in ('true','1','yes') if raw_available else None
+        qty = int(qty_text) if qty_text else None
+        if qty is not None and not 0 <= qty <= 2147483647:
+            raise ValueError('Некоректний залишок.')
+        if qty == 0: available=False
+        if available is None and qty is not None and qty>0: available=True
         images = [(n.text or '').strip() for n in o.findall('picture') if (n.text or '').strip().startswith(('https://','http://'))]
         attrs = {n.get('name'): (n.text or '').strip() for n in o.findall('param') if n.get('name')}
         result.append((supplier['id'],eid,val('vendorCode','sku'),title,val('description_ua','description'),categories.get(val('categoryId'),val('categoryId')),val('vendor','brand'),price,sale.quantize(Decimal('.01'),rounding=ROUND_HALF_UP),'UAH',qty,available,Json(images),Json(attrs),val('url')))
@@ -671,33 +674,21 @@ def parse_feed(data, supplier):
 @app.post('/suppliers/<int:sid>/sync')
 def sync_supplier(sid):
     try:
-        with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute('SELECT * FROM suppliers WHERE id=%s',(sid,))
-            supplier=cur.fetchone()
-        if not supplier or not supplier['active'] or supplier['source_type'] not in ('xml','yml'):
-            raise ValueError('Оберіть активного XML/YML постачальника.')
-        rows=parse_feed(download_feed(supplier['feed_url']),supplier)
-        with closing(get_db()) as conn, conn, conn.cursor() as cur:
-            cur.execute('SELECT id FROM suppliers WHERE id=%s FOR UPDATE',(sid,))
-            if not cur.fetchone(): raise ValueError('Постачальника не знайдено.')
-            cur.execute('SELECT external_id,id FROM products WHERE supplier_id=%s',(sid,))
-            existing=dict(cur.fetchall())
-            added=updated=0
-            for row in rows:
-                if row[1] in existing:
-                    cur.execute('UPDATE products SET sku=%s,title=%s,description=%s,category=%s,brand=%s,purchase_price=%s,sale_price=%s,currency=%s,quantity=%s,available=%s,images=%s,attributes=%s,source_url=%s,updated_at=NOW() WHERE id=%s',row[2:]+(existing[row[1]],))
-                    updated+=1
-                else:
-                    cur.execute('INSERT INTO products (supplier_id,external_id,sku,title,description,category,brand,purchase_price,sale_price,currency,quantity,available,images,attributes,source_url) VALUES ('+','.join(['%s']*15)+')',row)
-                    added+=1
-            cur.execute('UPDATE suppliers SET last_sync_at=NOW() WHERE id=%s',(sid,))
-        flash(f'Імпорт завершено: додано {added}, оновлено {updated}. Відсутні у фіді позиції не змінено.','ok')
+        result = supplier_sync.sync_one(get_db, download_feed, parse_feed, sid)
+        if result['status'] == 'busy':
+            flash('Імпорт цього постачальника вже виконується.', 'error')
+        else:
+            flash(f"Імпорт завершено: додано {result['added']}, оновлено {result['updated']}. Відсутні у фіді позиції не змінено.", 'ok')
     except (ValueError, InvalidOperation) as e:
         flash('Імпорт не виконано: '+str(e),'error')
     except Exception as e:
         app.logger.error('Import failed: %s',type(e).__name__)
         flash('Помилка імпорту. Перевірте XML та журнал Render.','error')
     return redirect(url_for('suppliers'))
+
+
+operations.register(app, lambda: get_db())
+olx_auth.register(app, lambda: get_db())
 
 
 if __name__ == '__main__':

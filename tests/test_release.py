@@ -102,15 +102,17 @@ class ReleaseTests(unittest.TestCase):
         request.side_effect = [
             self.service, {'id': 'dep-test'}, {'status': 'live', 'commit': {'id': 'a' * 40}},
             {'status': 'ok'}, {'status': 'connected'},
-            {'version': '1.8', 'statistics': {'database_connected': True}},
-            {'attempts': 0, 'limit': 20},
+            {'version': '2.3', 'statistics': {'database_connected': True}},
+            {'attempts': 0, 'limit': 20}, {'status': 'ok'},
         ]
         with patch.dict(os.environ, self.configuration):
             self.assertEqual(release.main(), 0)
         migrate.assert_called_once_with({
             parameter: self.configuration[name] for name, parameter in release.DB_FIELDS.items()
         }, 'b' * 20, staging=True)
-        self.assertTrue(form.call_args.args[0].endswith('/ai-import'))
+        self.assertEqual([call.args[0].removeprefix(self.service['serviceDetails']['url']) for call in form.call_args_list],
+                         ['/ai-import', '/operations/accounts', '/operations/pricing',
+                          '/operations/publications', '/operations/sync', '/operations/queue'])
         catalog.assert_called_once()
         self.assertEqual(request.call_args_list[1].args[2], {'commitId': 'a' * 40})
         self.assertTrue(all(len(call.args) == 2 for call in request.call_args_list[2:]))
