@@ -292,6 +292,27 @@ def main():
         assert publish_queue.run_due(factory)==[dict(id=other_pub,state='review')]
         assert publish_queue.run_due(factory)==[]
         assert remote.call_count==2
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE autopost_ai.olx_publish_jobs SET updated_at=now()-interval '6 minutes'")
+        cur.execute("SELECT publication_id,external_id FROM autopost_ai.olx_publish_jobs")
+        external=dict(cur.fetchall())
+    with patch.dict(os.environ,dict(settings,OLX_STATUS_SYNC_ENABLED='0')), patch('olx_api.request_json') as remote:
+        assert publish_queue.reconcile_due(factory)==[]
+        remote.assert_not_called()
+    def status_response(url, method='GET', payload=None, token=None):
+        assert method=='GET' and payload is None
+        if url.endswith('/1001'):
+            return {'data':{'id':1001,'status':'outdated','external_id':external[pub]}}
+        return {'data':[{'id':1002,'status':'limited','external_id':external[other_pub]}]}
+    with patch.dict(os.environ,dict(settings,OLX_STATUS_SYNC_ENABLED='1')), patch('olx_api.request_json',side_effect=status_response) as remote:
+        outcome=publish_queue.reconcile_due(factory)
+        assert {r['id']:r['state'] for r in outcome}=={pub:'inactive',other_pub:'payment_required'}
+        assert publish_queue.reconcile_due(factory)==[]
+        assert remote.call_count==2
+    with closing(factory()) as conn, conn.cursor() as cur:
+        cur.execute('SELECT id,status,olx_ad_id FROM publications WHERE id IN (%s,%s)',(pub,other_pub))
+        assert {r[0]:(r[1],r[2]) for r in cur.fetchall()}=={pub:('inactive','1001'),other_pub:('payment_required','1002')}
+    print('OLX status reconciliation passed: read-only payment/expiry and ambiguous submission recovery')
     print('Publication integration passed: queue, disabled mode, submission, ambiguous response and no duplicate retry')
     print('Supplier sync integration passed: scheduling, rollback, pricing and local content preservation')
     print('OLX OAuth integration passed with mocked upstream and disposable PostgreSQL')
