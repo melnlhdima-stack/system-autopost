@@ -1,3 +1,5 @@
+from http.client import HTTPException
+from PIL import Image
 import os
 import re
 import hmac
@@ -13,6 +15,7 @@ import operations
 import olx_auth
 import supplier_sync
 import prom_export
+import prom_photo_frames
 import prom_supplier_feeds
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
@@ -52,7 +55,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint == 'prom_supplier_feed':
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -172,6 +175,7 @@ def prom_workspace():
     try:
         with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             if request.method == 'POST':
+                frame, badges = prom_photo_frames.settings(request.form)
                 supplier_id = request.form.get('supplier_id')
                 brand = request.form.get('default_brand', '').strip()
                 if not brand or len(brand) > 100 or '\x00' in brand:
@@ -201,13 +205,14 @@ def prom_workspace():
                         (name, source, interval))
                     sid = cur.fetchone()['id']
                 cur.execute("""INSERT INTO autopost_ai.prom_supplier_feeds
-                    (supplier_id,token,default_brand,full_snapshot) VALUES (%s,%s,%s,%s)
+                    (supplier_id,token,default_brand,full_snapshot,photo_frame,photo_badges) VALUES (%s,%s,%s,%s,%s,%s)
                     ON CONFLICT (supplier_id) DO UPDATE
-                    SET default_brand=EXCLUDED.default_brand,full_snapshot=EXCLUDED.full_snapshot""",
-                    (sid, secrets.token_urlsafe(32), brand, request.form.get('full_snapshot') == 'yes'))
+                    SET default_brand=EXCLUDED.default_brand,full_snapshot=EXCLUDED.full_snapshot,
+                        photo_frame=EXCLUDED.photo_frame,photo_badges=EXCLUDED.photo_badges""",
+                    (sid, secrets.token_urlsafe(32), brand, request.form.get('full_snapshot') == 'yes', frame, badges))
                 flash('Налаштування фіда збережено.', 'ok')
                 return redirect(url_for('prom_workspace'), code=303)
-            cur.execute("""SELECT s.id,s.name,f.token,f.default_brand,f.full_snapshot,s.last_sync_at,
+            cur.execute("""SELECT s.id,s.name,f.token,f.default_brand,f.full_snapshot,f.photo_frame,f.photo_badges,s.last_sync_at,
                           (SELECT count(*) FROM public.products p
                            JOIN autopost_ai.ai_enriched_products c
                              ON c.store_id='prom-feed:' || p.supplier_id::text
@@ -223,7 +228,8 @@ def prom_workspace():
     except (psycopg2.Error, RuntimeError) as exc:
         app.logger.warning('Prom supplier workspace failed: %s', type(exc).__name__)
         return render_template('index.html', page='prom', feed_error=True), 503
-    return render_template('index.html', page='prom', feed_suppliers=suppliers, csrf=session['csrf'])
+    return render_template('index.html', page='prom', feed_suppliers=suppliers, csrf=session['csrf'],
+                           photo_frames=prom_photo_frames.FRAMES, photo_badges=prom_photo_frames.BADGES)
 
 
 @app.route('/prom/feeds/<int:supplier_id>/prices', methods=['GET', 'POST'])
@@ -291,7 +297,10 @@ def prom_supplier_feed(token):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         abort(404)
     try:
-        payload = prom_supplier_feeds.read_feed(get_db, token)
+        payload = prom_supplier_feeds.read_feed(
+            get_db, token, lambda product_id, version: url_for(
+                'prom_supplier_cover', token=token, product_id=product_id, version=version,
+                _external=True, _scheme='https'))
     except (psycopg2.Error, RuntimeError, ValueError) as exc:
         app.logger.warning('Prom supplier feed unavailable: %s', type(exc).__name__)
         abort(503)
@@ -300,6 +309,34 @@ def prom_supplier_feed(token):
     if not payload:
         return Response('Фід ще готується.', status=503, headers={'Retry-After': '300'})
     return Response(payload, mimetype='application/xml')
+
+
+@app.get('/prom/feeds/<token>/photos/<int:product_id>/<version>.jpg')
+def prom_supplier_cover(token, product_id, version):
+    if (not re.fullmatch(r'[A-Za-z0-9_-]{43}', token)
+            or not re.fullmatch(r'[a-f0-9]{24}', version) or product_id >= 2**63):
+        abort(404)
+    with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute("""SELECT f.photo_frame,f.photo_badges,p.images
+            FROM autopost_ai.prom_supplier_feeds f
+            JOIN public.suppliers s ON s.id=f.supplier_id AND s.active IS TRUE
+            JOIN public.products p ON p.id=%s
+            WHERE f.token=%s AND f.photo_frame<>'off' AND (
+                (p.supplier_id=f.supplier_id AND COALESCE(p.external_id,'') NOT LIKE 'ai-%%')
+                OR (p.external_id LIKE 'ai-%%' AND EXISTS (
+                    SELECT 1 FROM autopost_ai.prom_feed_products o
+                    WHERE o.supplier_id=f.supplier_id AND o.product_id=p.id)))""", (product_id, token))
+        row = cur.fetchone()
+    source = prom_photo_frames.cover_source(row['images']) if row else None
+    if (not source or not source.startswith('https://')
+            or version != prom_photo_frames.revision(source, row['photo_frame'], row['photo_badges'])):
+        abort(404)
+    try:
+        data = download_feed(source, max_bytes=10 * 1024 * 1024, timeout=6)
+        image = prom_photo_frames.render(data, row['photo_frame'], row['photo_badges'])
+    except (OSError, ValueError, Image.DecompressionBombError, HTTPException):
+        abort(503)
+    return Response(image, mimetype='image/jpeg', headers={'Cache-Control': 'public, max-age=3600'})
 
 
 @app.get('/products/prom.xml', endpoint='prom_catalog')
@@ -781,7 +818,7 @@ def bulk_edit_products():
     }))
 
 
-def download_feed(url):
+def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20):
     # Admin-only public HTTPS sources; pin the resolved public IP to prevent DNS rebinding.
     import ipaddress, http.client, ssl
     u = urlsplit(url)
@@ -791,7 +828,7 @@ def download_feed(url):
     if not ips or any(not ipaddress.ip_address(x[4][0]).is_global for x in ips):
         raise ValueError('Непублічна адреса джерела.')
     ip = ips[0][4][0]
-    conn = http.client.HTTPSConnection(u.hostname, timeout=20, context=ssl.create_default_context())
+    conn = http.client.HTTPSConnection(u.hostname, timeout=timeout, context=ssl.create_default_context())
     conn._create_connection = lambda address, timeout, source_address=None: socket.create_connection((ip,443),timeout,source_address)
     try:
         # Preserve encoded octets and query delimiters while encoding Unicode in the HTTP target.
@@ -802,9 +839,9 @@ def download_feed(url):
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError('Джерело повернуло HTTP '+str(response.status)+' (редиректи не підтримуються).')
-        data = response.read(25*1024*1024+1)
-        if len(data)>25*1024*1024:
-            raise ValueError('Файл перевищує 25 МБ.')
+        data = response.read(max_bytes + 1)
+        if len(data) > max_bytes:
+            raise ValueError('Файл перевищує дозволений розмір.')
         return data
     finally:
         conn.close()

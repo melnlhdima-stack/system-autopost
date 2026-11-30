@@ -476,6 +476,26 @@ def main():
             assert pending[0]['enriched'] == 1 and create.await_count == 3
             offer = fromstring(c.get(path).data).find('./shop/offers/offer')
             assert offer.findtext('name') == result['seo_title_ru'] and offer.get('available') == 'false'
+            original_photos = [item.text for item in offer.findall('picture')]
+            assert original_photos and original_photos[0].startswith('https://')
+            framed = dict(form, photo_frame='purple', photo_badges=['dispatch', 'payment'])
+            assert c.post('/prom', headers=credentials, data=framed).status_code == 303
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            photos = [item.text for item in offer.findall('picture')]
+            assert photos[1:] == original_photos
+            cover_path = photos[0].split('/prom/', 1)[1]
+            photo = io.BytesIO()
+            from PIL import Image
+            Image.new('RGB', (100, 160), 'orange').save(photo, 'PNG')
+            with patch.object(app, 'download_feed', return_value=photo.getvalue()) as fetch:
+                cover = c.get('/prom/' + cover_path)
+                assert cover.status_code == 200 and cover.mimetype == 'image/jpeg'
+                assert Image.open(io.BytesIO(cover.data)).size == (1200, 1200)
+                fetch.assert_called_once()
+                assert c.get('/prom/' + cover_path.replace(token, 'x' * 43)).status_code == 404
+            assert c.post('/prom', headers=credentials, data=form).status_code == 303
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert [item.text for item in offer.findall('picture')] == original_photos
             replacement = fixture_feed.replace(b'feed-1', b'feed-2')
             app.supplier_sync.sync_one(factory, lambda _: replacement, app.parse_feed, sid)
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')

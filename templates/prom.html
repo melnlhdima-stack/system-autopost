@@ -1,3 +1,17 @@
+{% macro frame_options(frame, checked) %}
+    <fieldset>
+        <legend>Оформлення головного фото</legend>
+        <label>Рамка <select name="photo_frame">
+            {% for key, label in photo_frames.items() %}
+            <option value="{{ key }}" {% if key == frame %}selected{% endif %}>{{ label }}</option>
+            {% endfor %}
+        </select></label>
+        {% for key, label in photo_badges.items() %}
+        <label class="check"><input type="checkbox" name="photo_badges" value="{{ key }}" {% if key in checked %}checked{% endif %}> {{ label }}</label>
+        {% endfor %}
+        <p class="muted">Обирайте написи, які відповідають умовам для всіх товарів цього фіда.</p>
+    </fieldset>
+{% endmacro %}
 <h1>Prom.ua</h1>
 {% for category,message in get_flashed_messages(with_categories=true) %}<div class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</div>{% endfor %}
 <section class="card">
@@ -23,6 +37,7 @@
         <label class="check"><input type="checkbox" name="full_snapshot" value="yes">
             Прайс містить увесь каталог. Позначати зниклі позиції як відсутні
         </label>
+        {{ frame_options('off', []) }}
         <button>Створити фід</button>
     </form>
     {% endif %}
@@ -38,6 +53,7 @@
         <label class="check"><input type="checkbox" name="full_snapshot" value="yes" {% if supplier.full_snapshot %}checked{% endif %}>
             Прайс містить увесь каталог. Позначати зниклі позиції як відсутні
         </label>
+        {{ frame_options(supplier.photo_frame or 'off', supplier.photo_badges or []) }}
         <button>{{ 'Зберегти налаштування' if supplier.token else 'Створити посилання' }}</button>
     </form>
     {% if supplier.token %}
