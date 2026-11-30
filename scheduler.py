@@ -7,6 +7,7 @@ from app import get_db, download_feed, parse_feed
 import supplier_sync
 import publish_queue
 import olx_maintenance
+import prom_supplier_feeds
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ def run_cycle(factory=get_db, download=download_feed, parse=parse_feed):
             ('publications',lambda:publish_queue.run_due(factory)),
             ('maintenance',lambda:olx_maintenance.run_due(factory)),
             ('reconciliation',lambda:publish_queue.reconcile_due(factory)),
+            ('prom_feeds',lambda:prom_supplier_feeds.run_pending(factory)),
         )
         for name, task in tasks:
             try:

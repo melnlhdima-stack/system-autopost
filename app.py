@@ -13,6 +13,7 @@ import operations
 import olx_auth
 import supplier_sync
 import prom_export
+import prom_supplier_feeds
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -51,7 +52,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health':
+    if request.path == '/health' or request.endpoint == 'prom_supplier_feed':
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -165,9 +166,80 @@ def product_photo_url(value):
 app.jinja_env.filters['product_photo_url'] = product_photo_url
 
 
-@app.get('/prom')
+@app.route('/prom', methods=['GET', 'POST'])
 def prom_workspace():
-    return render_template('index.html', page='prom')
+    session.setdefault('csrf', secrets.token_hex(32))
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if request.method == 'POST':
+                supplier_id = request.form.get('supplier_id')
+                brand = request.form.get('default_brand', '').strip()
+                if not brand or len(brand) > 100 or '\x00' in brand:
+                    raise ValueError('Вкажіть бренд за замовчуванням.')
+                if supplier_id:
+                    sid = operations.positive_id(supplier_id)
+                    cur.execute("""UPDATE public.suppliers SET auto_sync=true
+                        WHERE id=%s AND active IS TRUE AND source_type IN ('xml','yml') AND feed_url IS NOT NULL
+                        RETURNING id""", (sid,))
+                    if not cur.fetchone():
+                        raise ValueError('Оберіть активного постачальника з XML/YML-посиланням.')
+                else:
+                    name = request.form.get('supplier_name', '').strip()
+                    source = request.form.get('source_url', '').strip()
+                    interval = int(request.form.get('sync_interval', '15'))
+                    parsed = urlsplit(source)
+                    if not name or len(name) > 200 or '\x00' in name or not 5 <= interval <= 10080:
+                        raise ValueError('Перевірте назву постачальника та інтервал оновлення.')
+                    if (len(source) > 4096 or any(char.isspace() for char in source)
+                            or parsed.scheme != 'https' or not parsed.hostname
+                            or parsed.username is not None or parsed.password is not None
+                            or parsed.port not in (None, 443) or parsed.fragment):
+                        raise ValueError('Вкажіть публічне HTTPS-посилання на прайс XML/YML.')
+                    cur.execute("""INSERT INTO public.suppliers
+                        (name,feed_url,source_type,active,auto_sync,sync_interval,markup_type,markup_percent,markup_fixed)
+                        VALUES (%s,%s,'yml',true,true,%s,'percent',0,0) RETURNING id""",
+                        (name, source, interval))
+                    sid = cur.fetchone()['id']
+                cur.execute("""INSERT INTO autopost_ai.prom_supplier_feeds
+                    (supplier_id,token,default_brand,full_snapshot) VALUES (%s,%s,%s,%s)
+                    ON CONFLICT (supplier_id) DO UPDATE
+                    SET default_brand=EXCLUDED.default_brand,full_snapshot=EXCLUDED.full_snapshot""",
+                    (sid, secrets.token_urlsafe(32), brand, request.form.get('full_snapshot') == 'yes'))
+                flash('Налаштування фіда збережено.', 'ok')
+                return redirect(url_for('prom_workspace'), code=303)
+            cur.execute("""SELECT s.id,s.name,f.token,f.default_brand,f.full_snapshot,s.last_sync_at,
+                          (SELECT count(*) FROM public.products p
+                           JOIN autopost_ai.ai_enriched_products c
+                             ON c.store_id='prom-feed:' || p.supplier_id::text
+                            AND c.sku=COALESCE(NULLIF(btrim(p.sku),''),'catalog:' || p.id::text)
+                           WHERE p.supplier_id=s.id AND p.currency='UAH' AND p.sale_price>0) AS ready
+                          FROM public.suppliers s LEFT JOIN autopost_ai.prom_supplier_feeds f ON f.supplier_id=s.id
+                          WHERE s.active IS TRUE AND s.source_type IN ('xml','yml') AND s.feed_url IS NOT NULL
+                          ORDER BY s.name,s.id""")
+            suppliers = cur.fetchall()
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('prom_workspace'), code=303)
+    except (psycopg2.Error, RuntimeError) as exc:
+        app.logger.warning('Prom supplier workspace failed: %s', type(exc).__name__)
+        return render_template('index.html', page='prom', feed_error=True), 503
+    return render_template('index.html', page='prom', feed_suppliers=suppliers, csrf=session['csrf'])
+
+
+@app.get('/prom/feeds/<token>.xml')
+def prom_supplier_feed(token):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        abort(404)
+    try:
+        payload = prom_supplier_feeds.read_feed(get_db, token)
+    except (psycopg2.Error, RuntimeError, ValueError) as exc:
+        app.logger.warning('Prom supplier feed unavailable: %s', type(exc).__name__)
+        abort(503)
+    if payload is None:
+        abort(404)
+    if not payload:
+        return Response('Фід ще готується.', status=503, headers={'Retry-After': '300'})
+    return Response(payload, mimetype='application/xml')
 
 
 @app.get('/products/prom.xml', endpoint='prom_catalog')

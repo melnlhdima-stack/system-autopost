@@ -50,7 +50,7 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
                 if pid is None:
                     additions.append(row)
                 elif automatic:
-                    updates.append((row[7], row[8], row[10], row[11], pid))
+                    updates.append((row[7], row[8], row[10], row[11], row[10], row[11], pid))
                 else:
                     updates.append(row[2:] + (pid,))
             if additions:
@@ -60,14 +60,21 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
                     VALUES (""" + ','.join(['%s']*15) + ')', additions, page_size=200)
             if updates and automatic:
                 execute_batch(cur, """UPDATE public.products SET purchase_price=%s,sale_price=%s,
-                    quantity=COALESCE(%s,quantity),available=COALESCE(%s,available),
-                    updated_at=NOW() WHERE id=%s""", updates, page_size=200)
+                    quantity=CASE WHEN %s::integer IS NULL AND %s::boolean IS TRUE AND available IS FALSE AND quantity=0
+                                  THEN NULL ELSE COALESCE(%s,quantity) END,
+                    available=COALESCE(%s,available), updated_at=NOW() WHERE id=%s""", updates, page_size=200)
             elif updates:
                 execute_batch(cur, """UPDATE public.products SET sku=%s,title=%s,description=%s,
                     category=%s,brand=%s,purchase_price=%s,sale_price=%s,currency=%s,
                     quantity=COALESCE(%s,quantity),available=COALESCE(%s,available),
                     images=%s,attributes=%s,source_url=%s,updated_at=NOW() WHERE id=%s""",
                     updates, page_size=200)
+            cur.execute("""UPDATE public.products SET available=false, quantity=0, updated_at=NOW()
+                WHERE supplier_id=%s AND external_id IS NOT NULL AND external_id <> ''
+                  AND external_id NOT LIKE 'ai-%%' AND NOT (external_id=ANY(%s)) AND (available IS DISTINCT FROM false OR quantity IS DISTINCT FROM 0)
+                  AND EXISTS (SELECT 1 FROM autopost_ai.prom_supplier_feeds
+                              WHERE supplier_id=%s AND full_snapshot IS TRUE)""",
+                (sid, [row[1] for row in rows], sid))
             cur.execute("UPDATE public.suppliers SET last_sync_at=NOW() WHERE id=%s", (sid,))
             cur.execute("""INSERT INTO public.sync_logs
                 (supplier_id,status,total_products,added_products,updated_products,error_count,finished_at)

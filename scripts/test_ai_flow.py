@@ -454,6 +454,46 @@ def main():
         await prom_import_builder.enrich_product_with_ai(product, {**config, 'store_id': 'store-b'})
         assert create.await_count == 2
 
+        with patch.object(app, 'get_db', side_effect=factory):
+            c = client()
+            form = dict(csrf='fixture-csrf', supplier_id=str(sid), default_brand='Україна', full_snapshot='yes')
+            assert c.post('/prom', headers=credentials, data=form).status_code == 303
+            with closing(factory()) as conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+                cur.execute('SELECT token FROM autopost_ai.prom_supplier_feeds WHERE supplier_id=%s', (sid,))
+                token = cur.fetchone()['token']
+                cur.execute('SELECT * FROM public.products WHERE supplier_id=%s', (sid,))
+                supplied = cur.fetchone()
+            path = f'/prom/feeds/{token}.xml'
+            assert c.get(path).status_code == 503
+            assert c.get('/prom/feeds/' + 'x' * 43 + '.xml').status_code == 404
+            pending = await app.prom_supplier_feeds.enrich_pending(factory, [{**supplied, 'default_brand': 'Україна'}], config['client'])
+            assert pending[0]['enriched'] == 1 and create.await_count == 3
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.findtext('name') == result['seo_title'] and offer.get('available') == 'false'
+            replacement = fixture_feed.replace(b'feed-1', b'feed-2')
+            app.supplier_sync.sync_one(factory, lambda _: replacement, app.parse_feed, sid)
+            offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+            assert len(offers) == 1 and offers[0].findtext('quantity_in_stock') == '0'
+            with closing(factory()) as conn, conn.cursor(cursor_factory=app.RealDictCursor) as cur:
+                cur.execute(app.prom_supplier_feeds.PRODUCTS + ' AND c.payload IS NULL AND f.supplier_id=%s', (sid,))
+                new_products = cur.fetchall()
+            pending = await app.prom_supplier_feeds.enrich_pending(factory, new_products, config['client'])
+            assert pending[0]['enriched'] == 1
+            offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
+            assert len(offers) == 2 and offers[1].findtext('name') == result['seo_title']
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute('UPDATE suppliers SET last_sync_at=NULL WHERE id=%s', (sid,))
+            app.supplier_sync.sync_one(factory, lambda _: fixture_feed, app.parse_feed, sid, automatic=True)
+            offer = fromstring(c.get(path).data).find('./shop/offers/offer')
+            assert offer.get('available') == 'true' and offer.find('quantity_in_stock') is None
+            assert c.post('/prom', headers=credentials, data=dict(
+                csrf='fixture-csrf', supplier_name='Direct feed', source_url='https://example.org/feed.yml',
+                default_brand='Україна', sync_interval='15',
+            )).status_code == 303
+            assert b'Direct feed' in c.get('/prom', headers=credentials).data
+            assert c.post('/prom', headers=credentials, data=form).status_code == 303
+            assert c.get(path).status_code == 200 and create.await_count == 4
+
     asyncio.run(verify_prom_enrichment())
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')

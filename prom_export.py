@@ -64,15 +64,25 @@ def build_feed(products, portal_category_id=None):
                     SubElement(offer, 'picture').text = INVALID_XML.sub('', url)
         attributes = product['attributes']
         if enrichment:
-            params = dict(enrichment['characteristics'])
             sources = attributes if isinstance(attributes, dict) else {}
+            screenshot = (product['external_id'] or '').startswith('ai-')
+            params = {
+                (AI_ATTRIBUTES.get(key) if screenshot else key): value.strip()
+                for key, value in sources.items() if isinstance(value, str) and value.strip()
+            }
+            params.update(enrichment['characteristics'])
+            params.pop(None, None)
             size = next((value for value in (product.get('size'), sources.get('Розмір'),
                          sources.get('Розміри'), sources.get('sizes'), sources.get('size'))
                          if isinstance(value, str) and value.strip()), None)
             if size:
+                for alias in ('Розміри', 'sizes', 'size'):
+                    params.pop(alias, None)
                 params['Розмір'] = size.strip()
             for key, value in params.items():
-                SubElement(offer, 'param', name=key).text = INVALID_XML.sub('', value)
+                label = INVALID_XML.sub('', key).strip()
+                if label:
+                    SubElement(offer, 'param', name=label).text = INVALID_XML.sub('', value)
         elif isinstance(attributes, dict):
             screenshot = (product['external_id'] or '').startswith('ai-')
             for key, value in attributes.items():
