@@ -1,3 +1,5 @@
+from contextlib import redirect_stderr
+import io
 import os
 import unittest
 from unittest.mock import patch
@@ -16,6 +18,18 @@ class ReleaseTests(unittest.TestCase):
     }
     service = {'autoDeployTrigger': 'off', 'repo': 'https://github.com/example/system-autopost',
                'serviceDetails': {'url': 'https://fixture.onrender.com'}}
+
+    @patch.object(release, 'migrate')
+    @patch.object(release, 'request_json')
+    def test_reports_all_empty_fields_before_provider_calls(self, request, migrate):
+        config = {**self.configuration, 'RENDER_SERVICE_ID': ' ', 'SMOKE_PASSWORD': ''}
+        output = io.StringIO()
+        with patch.dict(os.environ, config), redirect_stderr(output):
+            self.assertEqual(release.main(), 1)
+        self.assertIn('RENDER_SERVICE_ID, SMOKE_PASSWORD', output.getvalue())
+        self.assertNotIn('fixture-only', output.getvalue())
+        request.assert_not_called()
+        migrate.assert_not_called()
 
     @patch.object(release, 'migrate')
     @patch.object(release, 'request_json')

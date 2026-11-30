@@ -123,16 +123,24 @@ def verify(url, headers):
 def main():
     stage = 'configuration'
     try:
-        sha = os.environ['RELEASE_SHA']
-        service_id = os.environ['RENDER_SERVICE_ID']
-        project_ref = os.environ['SUPABASE_PROJECT_REF']
+        staging = os.environ['RELEASE_TARGET'] == 'staging'
+        required = (
+            'RELEASE_SHA', 'RENDER_SERVICE_ID', 'SUPABASE_PROJECT_REF',
+            'MIGRATION_DATABASE_URL', 'RENDER_API_KEY', 'SMOKE_USERNAME', 'SMOKE_PASSWORD',
+        )
+        if staging:
+            required += ('PRODUCTION_RENDER_SERVICE_ID', 'PRODUCTION_SUPABASE_PROJECT_REF')
+        missing = [name for name in required if not os.getenv(name, '').strip()]
+        require(not missing, 'Missing GitHub Actions configuration: ' + ', '.join(missing))
+        sha = os.environ['RELEASE_SHA'].strip()
+        service_id = os.environ['RENDER_SERVICE_ID'].strip()
+        project_ref = os.environ['SUPABASE_PROJECT_REF'].strip()
         require(re.fullmatch(r'[0-9a-f]{40}', sha), 'A full commit SHA is required')
         require(re.fullmatch(r'srv-[a-z0-9]+', service_id), 'Invalid Render service ID')
         require(re.fullmatch(r'[a-z0-9]{20}', project_ref), 'Invalid Supabase project reference')
-        staging = os.environ['RELEASE_TARGET'] == 'staging'
         if staging:
-            production_service = os.environ['PRODUCTION_RENDER_SERVICE_ID']
-            production_project = os.environ['PRODUCTION_SUPABASE_PROJECT_REF']
+            production_service = os.environ['PRODUCTION_RENDER_SERVICE_ID'].strip()
+            production_project = os.environ['PRODUCTION_SUPABASE_PROJECT_REF'].strip()
             require(re.fullmatch(r'srv-[a-z0-9]+', production_service)
                     and re.fullmatch(r'[a-z0-9]{20}', production_project)
                     and service_id != production_service and project_ref != production_project,
@@ -140,7 +148,6 @@ def main():
         dsn = os.environ['MIGRATION_DATABASE_URL']
         token = os.environ['RENDER_API_KEY']
         username, password = os.environ['SMOKE_USERNAME'], os.environ['SMOKE_PASSWORD']
-        require(all((dsn, token, username, password)), 'Release credentials are missing')
         auth = {'Authorization': 'Basic ' + base64.b64encode(f'{username}:{password}'.encode()).decode()}
         render_auth = {'Authorization': 'Bearer ' + token}
         service_api = 'https://api.render.com/v1/services/' + service_id

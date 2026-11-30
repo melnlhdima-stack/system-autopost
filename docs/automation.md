@@ -17,6 +17,8 @@ Workflow **System AutoPost** запускає тести на GitHub Actions і�
    | `MIGRATION_DATABASE_URL` | Secret | PostgreSQL URI з **Supabase → Connect → Session pooler** або прямого з’єднання. Роль міграцій повинна мати право створити схему й керувати об’єктами `autopost_ai`. |
    | `SMOKE_USERNAME`, `SMOKE_PASSWORD` | Secrets | Чинні облікові дані HTTP Basic Auth відповідного Render-сервісу. |
 
+   Ідентифікатори можна зберігати як GitHub Variables або як Secrets під тими самими іменами. Для доступу staging до production-ідентифікаторів задайте їх на рівні репозиторію. Порожні значення зупиняють workflow перед будь-якою міграцією.
+
    У Render залиште його власні DB та адмін-секрети. Роль застосунку має мати доступ до `autopost_ai`, як описано в [інструкції V1.8](ai-import.md). OpenAI та Storage секрети залишаються лише в Render і не потрібні для автоматизованих перевірок.
 
 ## Запуск і діагностика

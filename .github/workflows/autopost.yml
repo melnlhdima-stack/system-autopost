@@ -69,10 +69,10 @@ jobs:
         env:
           RELEASE_SHA: ${{ github.event.pull_request.head.sha }}
           RELEASE_TARGET: staging
-          PRODUCTION_RENDER_SERVICE_ID: ${{ vars.PRODUCTION_RENDER_SERVICE_ID }}
-          PRODUCTION_SUPABASE_PROJECT_REF: ${{ vars.PRODUCTION_SUPABASE_PROJECT_REF }}
-          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
-          SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+          PRODUCTION_RENDER_SERVICE_ID: ${{ vars.PRODUCTION_RENDER_SERVICE_ID || secrets.PRODUCTION_RENDER_SERVICE_ID }}
+          PRODUCTION_SUPABASE_PROJECT_REF: ${{ vars.PRODUCTION_SUPABASE_PROJECT_REF || secrets.PRODUCTION_SUPABASE_PROJECT_REF }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID || secrets.RENDER_SERVICE_ID }}
+          SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || secrets.SUPABASE_PROJECT_REF }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
           SMOKE_USERNAME: ${{ secrets.SMOKE_USERNAME }}
@@ -101,8 +101,8 @@ jobs:
         env:
           RELEASE_SHA: ${{ github.sha }}
           RELEASE_TARGET: production
-          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID }}
-          SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF }}
+          RENDER_SERVICE_ID: ${{ vars.RENDER_SERVICE_ID || secrets.RENDER_SERVICE_ID }}
+          SUPABASE_PROJECT_REF: ${{ vars.SUPABASE_PROJECT_REF || secrets.SUPABASE_PROJECT_REF }}
           RENDER_API_KEY: ${{ secrets.RENDER_API_KEY }}
           MIGRATION_DATABASE_URL: ${{ secrets.MIGRATION_DATABASE_URL }}
           SMOKE_USERNAME: ${{ secrets.SMOKE_USERNAME }}
