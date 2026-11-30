@@ -1,10 +1,10 @@
 <h1>{{ heading }}</h1>
-<p class="muted">Локальний режим підготовки. Зовнішні виклики OLX та фонові завдання вимкнено.</p>
+<p class="muted">Локальний режим підготовки. Публікації та фонові завдання вимкнено за замовчуванням.</p>
 {% for category,message in get_flashed_messages(with_categories=true) %}<div class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</div>{% endfor %}
 {% if error %}<div class="error">{{ error }}</div>{% else %}
 {% if section == 'accounts' %}
 <div class="card"><h2>Новий магазин</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add"><label>Назва<input name="name" maxlength="200" required></label><p><button>Додати</button></p></form></div>
-<div class="notice">Підключення через OAuth ще не реалізовано. Локальний запис не означає авторизацію OLX.</div>
+<div class="notice">{{ 'Можна авторизувати магазин через OLX.' if oauth_ready else 'OAuth вимкнено або ще не налаштовано на сервері.' }} Локальний запис не означає авторизацію OLX.</div>
 {% elif section == 'pricing' %}
 <div class="card"><h2>Правило ціни</h2><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="add"><div class="fields">
 <label>Назва<input name="name" maxlength="200" required></label><label>Постачальник<select name="supplier_id"><option value="">Усі</option>{% for s in suppliers %}<option value="{{ s.id }}">{{ s.name }}</option>{% endfor %}</select></label>
@@ -22,7 +22,7 @@
 {% elif section == 'sync' %}<th>Постачальник</th><th>Інтервал</th><th>Останній імпорт</th><th>План</th>
 {% else %}<th>Товар</th><th>Магазин</th><th>Категорія</th><th>Ціна</th><th>Статус</th>{% endif %}
 </tr></thead><tbody>{% for r in rows %}<tr>
-{% if section == 'accounts' %}<td>{{ r.name }}</td><td>{{ r.status }}</td><td>{{ 'Так' if r.active else 'Ні' }}</td><td><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="{{ r.id }}"><button>Змінити активність</button></form></td>
+{% if section == 'accounts' %}<td>{{ r.name }}</td><td>{{ r.status }}</td><td>{{ 'Так' if r.active else 'Ні' }}</td><td><form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="toggle"><input type="hidden" name="id" value="{{ r.id }}"><button>Змінити активність</button></form>{% if oauth_ready and r.active %}<form method="post" action="{{ url_for('olx_auth.start',account_id=r.id) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button>Авторизувати OLX</button></form>{% endif %}</td>
 {% elif section == 'pricing' %}<td>{{ r.name }}</td><td>{{ r.supplier_name or 'Усі' }}</td><td>{{ r.min_price or 0 }} – {{ r.max_price if r.max_price is not none else '∞' }}</td><td>{{ r.markup_percent or 0 }}% + {{ r.markup_fixed or 0 }} грн</td><td>{% if r.active %}<form method="post"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="disable"><input type="hidden" name="id" value="{{ r.id }}"><button>Вимкнути</button></form>{% else %}Вимкнено{% endif %}</td>
 {% elif section == 'sync' %}<td>{{ r.name }}</td><td>{{ r.sync_interval }} хв</td><td>{{ r.last_sync_at or '—' }}</td><td>{{ 'Час імпорту' if r.due else 'Не заплановано зараз' }}</td>
 {% else %}<td>{{ r.title }}</td><td>{{ r.account_name }}</td><td>{{ r.olx_category_id or '—' }}</td><td>{{ r.sale_price }}</td><td>{{ r.status }}{% if not r.available or not r.account_active %} · Заблоковано{% endif %}</td>{% endif %}
