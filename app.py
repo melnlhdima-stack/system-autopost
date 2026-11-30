@@ -165,6 +165,11 @@ def product_photo_url(value):
 app.jinja_env.filters['product_photo_url'] = product_photo_url
 
 
+@app.get('/prom')
+def prom_workspace():
+    return render_template('index.html', page='prom')
+
+
 @app.get('/products/prom.xml', endpoint='prom_catalog')
 @app.get('/products')
 def products():

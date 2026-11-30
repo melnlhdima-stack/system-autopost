@@ -393,6 +393,11 @@ def main():
             assert scheduler.run_cycle(factory)=={'status':'busy'}
     with patch.object(app, 'get_db', side_effect=factory):
         c = client()
+        assert c.get('/prom').status_code == 401
+        workspace = c.get('/prom', headers=credentials)
+        assert workspace.status_code == 200
+        for path in (b'/suppliers', b'/ai-import', b'/products'):
+            assert b'href="' + path + b'"' in workspace.data
         assert c.get('/products/prom.xml').status_code == 401
         response = c.get(f'/products/prom.xml?supplier={sid}', headers=credentials)
         assert response.status_code == 200 and response.mimetype == 'application/xml'
