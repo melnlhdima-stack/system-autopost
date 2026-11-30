@@ -10,6 +10,7 @@ import psycopg2
 import ai_import
 import ai_usage
 import operations
+import olx_auth
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -44,7 +45,7 @@ def get_statistics():
     return stats
 
 def olx_configured():
-    return bool(os.getenv('OLX_CLIENT_ID') and os.getenv('OLX_CLIENT_SECRET'))
+    return olx_auth.configured()
 
 @app.before_request
 def protect_application():
@@ -140,10 +141,6 @@ def database_status():
     except Exception as error:
         app.logger.error('Database connection failed: %s', type(error).__name__)
         return jsonify(status='error', database='not connected', version=VERSION), 503
-
-@app.route('/auth/olx/callback')
-def olx_callback():
-    return 'System AutoPost: OLX authorization is not configured yet.', 200
 
 @app.route('/api/status')
 def api_status():
@@ -702,6 +699,7 @@ def sync_supplier(sid):
 
 
 operations.register(app, lambda: get_db())
+olx_auth.register(app, lambda: get_db())
 
 
 if __name__ == '__main__':
