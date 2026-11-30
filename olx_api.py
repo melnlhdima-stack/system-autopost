@@ -54,6 +54,8 @@ def request_json(url, method='GET', payload=None, token=None):
     try:
         with build_opener(NoRedirect()).open(req, timeout=15) as response:
             data = response.read(MAX_RESPONSE + 1)
+            if response.status == 204 and not data:
+                return {}
         if len(data) > MAX_RESPONSE:
             raise OLXError('OLX response exceeds size limit')
         return json.loads(data)

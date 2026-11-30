@@ -20,6 +20,7 @@ os.environ.update(ADMIN_USERNAME='test', ADMIN_PASSWORD='test', SECRET_KEY='test
                   OPENAI_API_KEY='fixture', OPENAI_MODEL='gpt-6-luna', AI_DAILY_LIMIT='2')
 import app
 import publish_queue
+import olx_maintenance
 from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
 from scripts.release_checks import catalog_smoke
 from werkzeug.serving import make_server
@@ -312,6 +313,54 @@ def main():
     with closing(factory()) as conn, conn.cursor() as cur:
         cur.execute('SELECT id,status,olx_ad_id FROM publications WHERE id IN (%s,%s)',(pub,other_pub))
         assert {r[0]:(r[1],r[2]) for r in cur.fetchall()}=={pub:('inactive','1001'),other_pub:('payment_required','1002')}
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        olx_maintenance.set_enabled(cur,pub,True)
+        cur.execute("UPDATE products SET available=true,sale_price=210 WHERE id=1")
+        cur.execute("SELECT payload FROM autopost_ai.olx_publish_jobs WHERE publication_id=%s",(pub,))
+        upstream=cur.fetchone()[0]
+    upstream.update(id=1001,status='active')
+    upstream['price']['value']=135
+    def maintenance_remote(url,method='GET',payload=None,token=None):
+        assert url.endswith('/1001') or url.endswith('/1001/commands')
+        if method=='PUT':
+            assert payload['price']['value']==210
+            assert payload['title']==upstream['title']
+            upstream['price']=payload['price']
+        elif method=='POST':
+            assert url.endswith('/commands') and payload=={'command':'deactivate','is_success':False}
+            upstream['status']='removed_by_user'
+            return {}
+        return {'data':upstream.copy()}
+    with patch.dict(os.environ,dict(settings,OLX_MAINTENANCE_ENABLED='0')), patch('olx_api.request_json') as remote:
+        assert olx_maintenance.run_due(factory)==[]
+        remote.assert_not_called()
+    with patch.dict(os.environ,dict(settings,OLX_MAINTENANCE_ENABLED='1')), patch('olx_api.request_json',side_effect=maintenance_remote) as remote:
+        assert olx_maintenance.run_due(factory)==[dict(id=pub,action='price',state='confirmed')]
+        assert olx_maintenance.run_due(factory)==[]
+        assert remote.call_count==3
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE products SET available=false WHERE id=1")
+        cur.execute("UPDATE autopost_ai.olx_maintenance SET updated_at=now()-interval '6 minutes' WHERE publication_id=%s",(pub,))
+    with patch.dict(os.environ,dict(settings,OLX_MAINTENANCE_ENABLED='1')), patch('olx_api.request_json',side_effect=maintenance_remote) as remote:
+        assert olx_maintenance.run_due(factory)==[dict(id=pub,action='deactivate',state='confirmed')]
+        assert remote.call_count==3
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute("SELECT status FROM publications WHERE id=%s",(pub,))
+        assert cur.fetchone()==('inactive',)
+        cur.execute("UPDATE products SET available=true WHERE id=1")
+        cur.execute("UPDATE autopost_ai.olx_maintenance SET updated_at=now()-interval '6 minutes' WHERE publication_id=%s",(pub,))
+    with patch.dict(os.environ,dict(settings,OLX_MAINTENANCE_ENABLED='1')), patch('olx_api.request_json',side_effect=maintenance_remote) as remote:
+        assert olx_maintenance.run_due(factory)==[dict(id=pub,action='inspect',state='confirmed')]
+        assert remote.call_count==1
+    with closing(factory()) as conn, conn, conn.cursor() as cur:
+        cur.execute("UPDATE autopost_ai.olx_maintenance SET updated_at=now()-interval '6 minutes' WHERE publication_id=%s",(pub,))
+    upstream['status']='active'
+    upstream['price']['value']=135
+    with patch.dict(os.environ,dict(settings,OLX_MAINTENANCE_ENABLED='1')), patch('olx_api.request_json',side_effect=[{'data':upstream},app.olx_auth.olx_api.OLXError('lost response')]) as remote:
+        assert olx_maintenance.run_due(factory)==[dict(id=pub,action='price',state='review')]
+        assert olx_maintenance.run_due(factory)==[]
+        assert remote.call_count==2
+    print('OLX maintenance integration passed: price, deactivate, no reactivation, disabled mode, ambiguous write')
     print('OLX status reconciliation passed: read-only payment/expiry and ambiguous submission recovery')
     print('Publication integration passed: queue, disabled mode, submission, ambiguous response and no duplicate retry')
     print('Supplier sync integration passed: scheduling, rollback, pricing and local content preservation')

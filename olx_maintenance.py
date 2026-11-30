@@ -99,7 +99,7 @@ def execute(get_db,pid,cipher):
                 action='deactivate'
                 olx_api.request_json(url+'/commands','POST',{'command':'deactivate','is_success':False},token)
                 item=read_ad(url,token,row['remote_id'],row['external_id'])
-                if item['status'] in ('active','new','unconfirmed'):
+                if item['status'] != 'removed_by_user':
                     raise olx_api.OLXError('Deactivation not confirmed')
             elif item['status']=='active' and row['available'] is True:
                 if row['currency']!='UAH':

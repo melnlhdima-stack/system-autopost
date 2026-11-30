@@ -7,6 +7,7 @@ import secrets
 import psycopg2
 import olx_auth
 import publish_queue
+import olx_maintenance
 from psycopg2.extras import RealDictCursor
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 
@@ -89,6 +90,11 @@ def register(app, get_db):
                             raise ValueError('Для цього товару й магазину вже існує запис.')
                         cur.execute("INSERT INTO public.publications (product_id,account_id,olx_category_id,status) VALUES (%s,%s,%s,'draft')", (pid,aid,category))
                         flash('Локальну чернетку створено. На OLX нічого не надіслано.', 'ok')
+                    elif section == 'publications' and action in ('maintenance_on','maintenance_off'):
+                        if action == 'maintenance_on' and request.form.get('confirm') != 'yes':
+                            raise ValueError('Підтвердьте автоматичне оновлення ціни та деактивацію.')
+                        olx_maintenance.set_enabled(cur, positive_id(request.form.get('id')), action=='maintenance_on')
+                        flash('Налаштування обслуговування збережено.', 'ok')
                     elif section == 'queue' and action == 'cancel':
                         publish_queue.cancel(cur, positive_id(request.form.get('id')))
                         flash('Завдання скасовано до надсилання.', 'ok')
@@ -104,7 +110,7 @@ def register(app, get_db):
                 elif section == 'pricing':
                     cur.execute('SELECT r.*,s.name AS supplier_name FROM public.pricing_rules r LEFT JOIN public.suppliers s ON s.id=r.supplier_id ORDER BY r.id DESC LIMIT 500')
                 elif section in ('publications','queue'):
-                    cur.execute("SELECT b.id,b.status,b.olx_category_id,b.olx_ad_id,p.title,p.available,p.sale_price,a.name AS account_name,a.active AS account_active,a.status AS account_status,j.state AS job_state,j.scheduled_at,j.remote_status FROM public.publications b JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id LEFT JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id ORDER BY b.id DESC LIMIT 500")
+                    cur.execute("SELECT b.id,b.status,b.olx_category_id,b.olx_ad_id,p.title,p.available,p.sale_price,a.name AS account_name,a.active AS account_active,a.status AS account_status,j.state AS job_state,j.scheduled_at,j.remote_status,m.enabled AS maintenance_enabled,m.state AS maintenance_state,m.last_action AS maintenance_action,m.last_result AS maintenance_result FROM public.publications b JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id LEFT JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id LEFT JOIN autopost_ai.olx_maintenance m ON m.publication_id=b.id ORDER BY b.id DESC LIMIT 500")
                 else:
                     cur.execute("SELECT id,name,source_type,active,auto_sync,sync_interval,last_sync_at,(active IS TRUE AND auto_sync IS TRUE AND source_type IN ('xml','yml') AND (last_sync_at IS NULL OR last_sync_at + make_interval(mins=>COALESCE(sync_interval,240)) <= NOW())) AS due FROM public.suppliers ORDER BY id DESC LIMIT 500")
                 rows = cur.fetchall()
