@@ -31,7 +31,9 @@ FIELDS = ('brand', *LOCALIZED_FIELDS, *(f'{key}_ru' for key in LOCALIZED_FIELDS)
 SCHEMA = {
     'type': 'object',
     'properties': {
-        **{key: {'type': 'string'} for key in FIELDS},
+        **{key: {'type': 'string'} for key in FIELDS if not key.startswith('keywords')},
+        'keywords': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 30},
+        'keywords_ru': {'type': 'array', 'items': {'type': 'string'}, 'minItems': 30},
         'characteristics': {
             'type': 'object',
             'properties': {key: {'type': ['string', 'null']} for key in CHARACTERISTICS},
@@ -52,8 +54,9 @@ description_html заповни українською, поля з суфікс
 ознаки, потім додай корисні уточнення: призначення, стать, сезон, модель, матеріал,
 колір, фасон або конструкцію. Ціль — 140–150 символів, максимум 150. Якщо фактів
 бракує, залиш коротшу точну назву. Уникай капслоку, повторів, цін, акцій і реклами.
-Дай рівно 30 різних релевантних пошукових фраз через кому, до 50 символів
-кожна і до 1024 символів разом із роздільниками. Орієнтуйся на 20–30 символів на фразу. Першими постав найточніші фрази.
+Дай 34 різні релевантні пошукові фрази окремими елементами масиву.
+Перші 30 разом із роздільниками мають уміщатися в 1024 символи.
+Орієнтуйся на 20–30 символів на фразу і не використовуй коми всередині фраз. Першими постав найточніші фрази.
 Варіюй реальні наміри покупців, доречні синоніми й підтверджені особливості.
 Уникай переліку переставлених слів, сторонніх категорій, брендів і вигаданих даних.
 Напиши розгорнутий, конкретний опис: орієнтир 900–1800 символів за достатніх фактів.
@@ -107,9 +110,12 @@ def normalize_language(data, suffix):
         prefix = title[:TITLE_LIMIT]
         title = prefix.rsplit(' ', 1)[0] if ' ' in prefix and title[TITLE_LIMIT] != ' ' else prefix
     phrases = {}
-    for item in data['keywords' + suffix].split(','):
+    candidates = data['keywords' + suffix]
+    if isinstance(candidates, str):
+        candidates = candidates.split(',')
+    for item in candidates:
         phrase = ' '.join(item.split())
-        if 0 < len(phrase) <= 50:
+        if 0 < len(phrase) <= 50 and ',' not in phrase:
             phrases.setdefault(phrase.casefold(), phrase)
     keywords = ', '.join(list(phrases.values())[:KEYWORD_COUNT])
     parser = DescriptionParser()
