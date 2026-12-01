@@ -31,7 +31,12 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
                 if not cur.fetchone():
                     return dict(status='skipped', added=0, updated=0)
             started = True
-            rows = parse(download(supplier['feed_url']), supplier)
+            data = download(supplier['feed_url'])
+            try:
+                rows = parse(data, supplier)
+            finally:
+                if hasattr(data, 'close'):
+                    data.close()
             cur.execute('SELECT * FROM public.pricing_rules WHERE active AND (supplier_id IS NULL OR supplier_id=%s)', (sid,))
             rules = cur.fetchall()
             cur.execute("""SELECT external_id,id FROM public.products
