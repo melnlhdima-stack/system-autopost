@@ -48,7 +48,7 @@
     </label>
     <p><a href="{{ url_for('epicentr.feed', token=supplier.token) }}" download="epicentr.xml">Завантажити XML</a>. Після підготовки товарів додайте посилання в кабінеті Епіцентру в розділі «Імпорт» і подайте нові картки на модерацію.</p>
     <label>XML для автооновлення цін і наявності
-        <input type="url" readonly value="{{ url_for('epicentr.feed', token=supplier.token, stock_only=true, _external=True, _scheme='https') }}">
+        <input type="url" readonly value="{{ url_for('epicentr.stock_feed', token=supplier.token, _external=True, _scheme='https') }}">
     </label>
     <p>Після першого імпорту додайте це посилання в кабінеті Епіцентру в розділі «Імпорт» → «Автооновлення залишків». Артикули беруться з першого XML. <a href="https://supportm.epicentrk.ua/avtoonovlennya/">Інструкція Епіцентру</a></p>
     {% endif %}

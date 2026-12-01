@@ -54,9 +54,15 @@ def register(app, get_db):
         return render_template('index.html', page='epicentr', suppliers=suppliers, supplier=supplier,
                                groups=groups, csrf=session['csrf'])
 
-    @bp.get('/epicentr/feeds/<token>.xml', defaults={'stock_only': False})
-    @bp.get('/epicentr/feeds/<token>/stock.xml', defaults={'stock_only': True})
-    def feed(token, stock_only):
+    @bp.get('/epicentr/feeds/<token>.xml')
+    def feed(token):
+        return feed_response(token, stock_only=False)
+
+    @bp.get('/epicentr/feeds/<token>/stock.xml')
+    def stock_feed(token):
+        return feed_response(token, stock_only=True)
+
+    def feed_response(token, *, stock_only):
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
             abort(404)
         try:
