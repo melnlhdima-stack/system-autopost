@@ -47,8 +47,8 @@ def unseal(cipher, encrypted, account_id, external_id):
         raise InvalidToken()
     return data['tokens']
 
-def refresh_pending(get_db, limit=10):
-    """Rotate expired tokens for accounts with unfinished publication work."""
+def refresh_pending(get_db, limit=10, *, chat_account_ids=()):
+    """Rotate expired tokens for publication work and opted-in chat accounts."""
     if not configured():
         return []
     if type(limit) is not int or not 1 <= limit <= 20:
@@ -61,10 +61,10 @@ def refresh_pending(get_db, limit=10):
                 FROM public.olx_accounts a JOIN autopost_ai.olx_connections c ON c.account_id=a.id
                 WHERE a.active IS TRUE AND a.status='connected'
                   AND c.expires_at <= now()+interval '2 minutes'
-                  AND EXISTS (SELECT 1 FROM public.publications b
+                  AND (a.id=ANY(%s) OR EXISTS (SELECT 1 FROM public.publications b
                     JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id
-                    WHERE b.account_id=a.id AND j.state IN ('queued','submitted','sending','review'))
-                ORDER BY c.expires_at,a.id LIMIT 1 FOR UPDATE OF a,c SKIP LOCKED""")
+                    WHERE b.account_id=a.id AND j.state IN ('queued','submitted','sending','review')))
+                ORDER BY c.expires_at,a.id LIMIT 1 FOR UPDATE OF a,c SKIP LOCKED""", (list(chat_account_ids),))
             row = cur.fetchone()
             if not row:
                 break

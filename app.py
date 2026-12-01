@@ -1125,7 +1125,7 @@ def sync_supplier(sid):
 
 @app.get('/prom/sales-agent')
 def prom_sales_dashboard():
-    rows, review, handoffs, unavailable = [], [], [], False
+    rows, review, handoffs, market_rooms, market_orders, unavailable = [], [], [], [], [], False
     try:
         with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""SELECT s.name, COUNT(a.room_ident) AS dialogs,
@@ -1143,9 +1143,18 @@ def prom_sales_dashboard():
                 FROM autopost_ai.prom_sales_rooms a JOIN autopost_ai.stores s ON s.id=a.store_id
                 WHERE a.handoff_reason IS NOT NULL ORDER BY a.updated_at DESC LIMIT 50""")
             handoffs = cur.fetchall()
+            cur.execute("""SELECT channel,account_id,thread_id,state,updated_at
+                FROM autopost_ai.marketplace_sales_rooms WHERE state IN ('handoff','review')
+                ORDER BY updated_at DESC LIMIT 50""")
+            market_rooms = cur.fetchall()
+            cur.execute("""SELECT channel,account_id,external_id,status,crm_order_id,updated_at
+                FROM autopost_ai.marketplace_sales_orders ORDER BY updated_at DESC LIMIT 50""")
+            market_orders = cur.fetchall()
     except (psycopg2.Error, RuntimeError):
         unavailable = True
-    return render_template('index.html', page='prom-sales-agent', rows=rows, review=review, handoffs=handoffs, unavailable=unavailable)
+    return render_template('index.html', page='prom-sales-agent', rows=rows, review=review,
+                           handoffs=handoffs, market_rooms=market_rooms, market_orders=market_orders,
+                           unavailable=unavailable)
 
 
 epicentr_views.register(app, lambda: get_db())
