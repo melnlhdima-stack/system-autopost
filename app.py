@@ -1125,7 +1125,7 @@ def sync_supplier(sid):
 
 @app.get('/prom/sales-agent')
 def prom_sales_dashboard():
-    rows, review, unavailable = [], [], False
+    rows, review, handoffs, unavailable = [], [], [], False
     try:
         with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""SELECT s.name, COUNT(a.room_ident) AS dialogs,
@@ -1139,9 +1139,13 @@ def prom_sales_dashboard():
                 FROM autopost_ai.prom_sales_rooms a JOIN autopost_ai.stores s ON s.id=a.store_id
                 WHERE a.order_status IN ('sending','review') ORDER BY a.updated_at DESC LIMIT 50""")
             review = cur.fetchall()
+            cur.execute("""SELECT s.name, a.room_ident,a.handoff_reason,a.updated_at
+                FROM autopost_ai.prom_sales_rooms a JOIN autopost_ai.stores s ON s.id=a.store_id
+                WHERE a.handoff_reason IS NOT NULL ORDER BY a.updated_at DESC LIMIT 50""")
+            handoffs = cur.fetchall()
     except (psycopg2.Error, RuntimeError):
         unavailable = True
-    return render_template('index.html', page='prom-sales-agent', rows=rows, review=review, unavailable=unavailable)
+    return render_template('index.html', page='prom-sales-agent', rows=rows, review=review, handoffs=handoffs, unavailable=unavailable)
 
 
 epicentr_views.register(app, lambda: get_db())
