@@ -22,3 +22,9 @@
     <ul>{% for item in review %}<li>{{ item.name }} · <code>{{ item.crm_external_id }}</code> · {{ item.updated_at }}</li>{% endfor %}</ul>
 </section>
 {% endif %}
+{% if handoffs %}
+<section class="card">
+    <h2>Діалоги для менеджера</h2>
+    <ul>{% for item in handoffs %}<li>{{ item.name }} · чат <code>{{ item.room_ident }}</code> · {{ item.updated_at }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
