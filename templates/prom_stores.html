@@ -11,7 +11,7 @@
 {% endmacro %}
 
 <h1>Магазини Prom.ua</h1>
-<p><a class="btn" href="{{ url_for('ai_draft', prom=1) }}">Швидке додавання зі скриншота</a> <a href="{{ url_for('prom_multi.tiers') }}">Націнки магазинів</a></p>
+<p><a class="btn" href="{{ url_for('ai_draft', prom=1) }}">Швидке додавання зі скриншота</a> <a href="{{ url_for('prom_multi.tiers') }}">Націнки магазинів</a> · <a href="{{ url_for('prom_sales_dashboard') }}">Агент продажів</a></p>
 {% for type, message in get_flashed_messages(with_categories=true) %}
 <p class="{{ 'status' if type == 'ok' else 'error' }}">{{ message }}</p>
 {% endfor %}
