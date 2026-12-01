@@ -9,6 +9,9 @@ from unittest.mock import AsyncMock
 from datetime import datetime, timezone
 from urllib.parse import urlsplit, parse_qs
 from cryptography.fernet import Fernet
+from decimal import Decimal
+from email import policy
+from email.parser import BytesParser
 import os
 from pathlib import Path
 import sys
@@ -18,6 +21,7 @@ from unittest.mock import patch
 
 from PIL import Image
 import psycopg2
+from psycopg2.extras import RealDictCursor
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -28,9 +32,135 @@ import publish_queue
 import scheduler
 import olx_maintenance
 import prom_import_builder
+import prom_store_api
+import prom_store_jobs
+import prom_store_pricing
 from scripts.release import NoRedirect, ReleaseCheckError, apply_migrations
 from scripts.release_checks import catalog_smoke
 from werkzeug.serving import make_server
+
+
+def verify_prom_multistore(factory, client, credentials):
+    headers = credentials
+    csrf = {'csrf': 'fixture-csrf'}
+    base = 'https://localhost'
+    c = client()
+    tokens = {'first': 'secret-first', 'second': 'secret-second'}
+    photos = ['https://media.example.com/one.jpg', 'https://media.example.com/two.jpg']
+    with patch.dict(os.environ, {'PROM_STORE_TOKEN_KEY': Fernet.generate_key().decode()}):
+        for shop, token in tokens.items():
+            response = c.post('/prom/stores', base_url=base, headers=headers,
+                              data=csrf | {'name': shop, 'prom_api_token': token, 'is_active': 'yes'})
+            assert response.status_code == 303
+        with closing(factory()) as conn, conn, conn.cursor() as cur:
+            cur.execute('SELECT id,prom_api_token FROM autopost_ai.stores ORDER BY id')
+            stores = cur.fetchall()
+            assert [prom_store_api.token_for(value) for _, value in stores] == list(tokens.values())
+            assert all(not bytes(value).startswith(b'secret-') for _, value in stores)
+            store_ids = [row[0] for row in stores]
+            cur.execute("""INSERT INTO public.products (supplier_id,external_id,sku,title,purchase_price,available,quantity)
+                VALUES (1,'fixt-prom-stock','PROM-TEST-SKU','Supplier original',250,true,4) RETURNING id""")
+            supplier_product = cur.fetchone()[0]
+        with patch.object(prom_store_api, 'call', return_value={'groups': []}) as check:
+            assert c.post('/prom/stores', base_url=base, headers=headers, data=csrf | {
+                'id': str(store_ids[0]), 'action': 'check'}).status_code == 303
+            check.assert_called_once_with(tokens['first'], '/groups/list?limit=1')
+        assert b'secret-first' not in c.get('/prom/stores', base_url=base, headers=headers).data
+        assert c.get('/ai-import?prom=1', base_url=base, headers=headers).status_code == 200
+        rule = {'min_price': '0', 'commission_percent': '10', 'fixed_overhead': '5', 'round_to': '5'}
+        for scope in ({'mode': 'percent', 'margin': '10'}, {'mode': 'fixed_net', 'margin': '50', 'supplier_id': '1'},
+                      {'mode': 'percent', 'margin': '30', 'store_id': str(store_ids[0])},
+                      {'mode': 'fixed_net', 'margin': '60', 'supplier_id': '1', 'store_id': str(store_ids[0])}):
+            assert c.post('/prom/store-pricing', base_url=base, headers=headers, data=csrf | rule | scope).status_code == 303
+        with closing(factory()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute('SELECT * FROM autopost_ai.pricing_rules')
+            rules = cur.fetchall()
+            assert [prom_store_pricing.price_for('250', rules, *scope) for scope in (
+                (store_ids[0], 1), (store_ids[1], 1), (store_ids[0], None), (store_ids[1], None),
+            )] == [350, 340, 370, 315]
+        data = csrf | {'prom': 'yes', 'store_id': [str(i) for i in store_ids], 'supplier_id': '1',
+                       'title': 'Тестова куртка', 'sku': 'PROM-TEST-SKU', 'category': 'Куртки', 'sizes': 'L',
+                       'purchase_price': '235', 'photo_urls': '\n'.join(photos),
+                       'draft_id': '1' * 32, 'confirm': 'yes'}
+        response = c.post('/ai-import/save', base_url=base, headers=headers, data=data)
+        assert response.status_code == 200, response.json
+        url = response.json['url']
+        assert url.startswith('/prom/store-cards/')
+        assert c.post('/ai-import/save', base_url=base, headers=headers, data=data).json['url'] == url
+
+        async def copy_for_store(raw, settings):
+            key = settings['store_id']
+            return {'brand': 'Test', 'characteristics': {'Колір': 'Чорний'},
+                    'seo_title': 'Куртка ' + key, 'seo_title_ru': 'Куртка ' + key,
+                    'keywords': 'куртка, верхній одяг', 'keywords_ru': 'куртка, верхняя одежда',
+                    'description_html': '<p>Застібка ' + key + '</p>',
+                    'description_html_ru': '<p>Застёжка ' + key + '</p>'}
+
+        with patch.object(prom_store_jobs, 'enrich_product_with_ai', side_effect=copy_for_store) as model, \
+                patch.object(prom_store_api, 'request_json') as provider:
+            assert prom_store_jobs.run_pending(factory)[0]['preparations'] == 2
+            assert model.await_count == 2
+            provider.assert_not_called()
+        page = c.get(url, base_url=base, headers=headers)
+        assert page.status_code == 200 and photos[0].encode() in page.data
+        with closing(factory()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute('SELECT * FROM autopost_ai.prom_listings ORDER BY id')
+            listings = cur.fetchall()
+        fields = {'listing_id': [str(row['id']) for row in listings]}
+        for row in listings:
+            fields.update({f"{key}_{row['id']}": value for key, value in row['card'].items() if isinstance(value, str)})
+            fields[f"price_{row['id']}"] = str(row['price'])
+            fields[f"portal_category_id_{row['id']}"] = '123'
+        assert [row['price'] for row in listings] == [Decimal('350'), Decimal('340')]
+        assert c.post(url, base_url=base, headers=headers, data=csrf | fields).status_code == 303
+        assert not prom_store_jobs.get_rows(factory, ['queued'], 10)
+        assert c.post(url, base_url=base, headers=headers, data=csrf | fields | {'confirm': 'yes'}).status_code == 303
+
+        external_ids = {}
+        stock_updates = []
+        def prom_http(method, url, token, body, **kwargs):
+            if url.endswith('/import_file'):
+                assert method == 'POST'
+                multipart = BytesParser(policy=policy.default).parsebytes(
+                    f"Content-Type: {kwargs['content_type']}\r\n\r\n".encode() + body)
+                options, file = multipart.iter_parts()
+                assert json.loads(options.get_payload(decode=True))['mark_missing_product_as'] == 'none'
+                offer = fromstring(file.get_payload(decode=True)).find('./shop/offers/offer')
+                external_ids[token] = offer.get('id')
+                assert offer.findtext('vendorCode') == offer.get('id')
+                assert offer.findtext('portal_category_id') == '123' and offer.findtext('quantity_in_stock') == '4'
+                assert offer.findtext('picture') == photos[list(tokens.values()).index(token)]
+                assert offer.find("param[@name='Розмір']").text == 'L'
+                assert offer.findtext('description_ua').startswith('<p>')
+                return {'status': 'success', 'id': '100'}
+            if url.endswith('/import/status/100'):
+                return {'status': 'SUCCESS'}
+            remote_id = 900 + list(tokens.values()).index(token)
+            if url.endswith('/by_external_id/' + external_ids[token]):
+                return {'product': {'id': remote_id, 'external_id': external_ids[token]}}
+            assert url.endswith('/edit_by_external_id')
+            stock_updates.extend(json.loads(body))
+            return {'processed_ids': [remote_id], 'errors': {}}
+
+        def make_due():
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute('UPDATE autopost_ai.prom_listings SET next_check_at=now()')
+        with patch.object(prom_store_api, 'request_json', side_effect=prom_http):
+            prom_store_jobs.run_pending(factory)
+            assert len(set(external_ids.values())) == 2
+            make_due()
+            prom_store_jobs.run_pending(factory)
+            assert 'Підтверджено в Prom.ua' in c.get(url, base_url=base, headers=headers).data.decode()
+            with closing(factory()) as conn, conn, conn.cursor() as cur:
+                cur.execute('UPDATE public.products SET purchase_price=260, quantity=0, available=false WHERE id=%s',
+                            (supplier_product,))
+            make_due()
+            prom_store_jobs.run_pending(factory)
+            assert sorted(item['price'] for item in stock_updates) == [350, 365]
+            assert all(item['quantity_in_stock'] == 0 for item in stock_updates)
+            make_due()
+            prom_store_jobs.run_pending(factory)
+            assert len(stock_updates) == 2
 
 
 def main():
@@ -690,6 +820,9 @@ def main():
         assert stock_offer.get('id') == offer.get('id')
         assert stock_offer.findtext('price') == '355.00'
         assert stock_offer.findtext('availability') == 'in_stock'
+    with patch.object(app, 'get_db', factory):
+        verify_prom_multistore(factory, client, credentials)
+    print('Prom multistore integration passed: encrypted tokens, pricing, review, import and stock sync')
     print('Epicentr XML integration passed: category, AI content, attribute codes and availability')
     print('ROZETKA XML integration passed: mapping and stock updates')
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')

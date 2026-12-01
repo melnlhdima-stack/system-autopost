@@ -8,6 +8,8 @@ from psycopg2.extras import Json, RealDictCursor
 DAILY_LIMIT_DEFAULT = '20'
 # Published Standard token rates in USD per million at implementation.
 DEFAULT_RATES = {
+    'gpt-4o-mini': ('0.15', '0.60'),
+    'gpt-4o': ('2.50', '10.00'),
     'gpt-4.1-mini': ('0.40', '1.60'),
     'gpt-4.1-mini-2025-04-14': ('0.40', '1.60'),
     'gpt-6-luna': ('0.10', '0.50'),

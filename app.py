@@ -1,4 +1,5 @@
 from http.client import HTTPException
+from hashlib import sha256
 from PIL import Image
 import os
 import re
@@ -19,6 +20,8 @@ import prom_photo_frames
 import prom_supplier_feeds
 import rozetka
 import epicentr_views
+import prom_multi_views
+import prom_store_jobs
 from psycopg2.extras import RealDictCursor, Json, execute_values
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -700,10 +703,15 @@ def ai_draft():
     session.setdefault('csrf', secrets.token_hex(32))
     suppliers = []
     supplier_error = False
+    prom_quick = request.args.get('prom') == '1'
+    prom_stores = []
     try:
         with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute('SELECT id::text AS id, name FROM suppliers ORDER BY name, id')
             suppliers = cur.fetchall()
+            if prom_quick:
+                cur.execute('SELECT id,name FROM autopost_ai.stores WHERE is_active ORDER BY name,id')
+                prom_stores = cur.fetchall()
     except (psycopg2.Error, RuntimeError):
         supplier_error = True
         app.logger.warning('Unable to list AI draft suppliers')
@@ -711,6 +719,7 @@ def ai_draft():
         'index.html', page='ai_import', csrf=session['csrf'], draft_id=secrets.token_hex(16),
         suppliers=suppliers, supplier_error=supplier_error, attribute_labels=ai_import.ATTRIBUTE_LABELS,
         screenshot_limit=ai_import.SCREENSHOT_LIMIT, photo_limit=ai_import.PHOTO_LIMIT,
+        prom_quick=prom_quick, prom_stores=prom_stores,
     )
 
 
@@ -730,7 +739,10 @@ def ai_analyze():
         return jsonify(error='Підтвердьте новий платний аналіз.'), 400
 
     fingerprint, images = ai_usage.screenshot_batch(images)
-    model = os.getenv('OPENAI_MODEL', 'gpt-4.1-mini')
+    prom_quick = request.form.get('prom') == 'yes'
+    if prom_quick:
+        fingerprint = sha256(('prom:' + fingerprint).encode()).hexdigest()
+    model = os.getenv('PROM_VISION_MODEL', 'gpt-4o-mini') if prom_quick else os.getenv('OPENAI_MODEL', 'gpt-4.1-mini')
     try:
         limit = ai_usage.daily_limit()
         rates = ai_usage.configured_rates(model)
@@ -763,7 +775,8 @@ def ai_analyze():
     attempt_id = reservation['id']
     draft, failure = None, None
     try:
-        draft, usage = ai_import.analyze_images(images, model)
+        draft, usage = (ai_import.analyze_images(images, model, prom=True) if prom_quick
+                        else ai_import.analyze_images(images, model))
     except ai_import.ImportErrorMessage as error:
         failure, usage = str(error), error.usage
     try:
@@ -796,6 +809,10 @@ def ai_save():
 
     fields = product_form_values(unknown_availability=True)
     attributes = {}
+    prom_quick = request.form.get('prom') == 'yes'
+    destination = 'prom_multi.cards' if prom_quick else 'product_detail'
+    store_ids = []
+    linked_photos = []
     try:
         values = validate_product(fields, False)
         for name in (*ai_import.ATTRIBUTE_LABELS, 'source_title'):
@@ -811,15 +828,23 @@ def ai_save():
         ):
             raise ValueError('Виберіть постачальника зі списку.')
         supplier_id = int(raw_supplier) if raw_supplier else None
+        if prom_quick:
+            store_ids = list(dict.fromkeys(operations.positive_id(value)
+                                           for value in request.form.getlist('store_id')))
+            if not 1 <= len(store_ids) <= 10:
+                raise ValueError('Оберіть від одного до десяти магазинів Prom.ua.')
+            linked_photos = prom_store_jobs.parse_photo_urls(request.form.get('photo_urls', ''))
         files = request.files.getlist('photos')
-        if len(files) > ai_import.PHOTO_LIMIT:
+        if prom_quick and not (files or linked_photos):
+            raise ValueError('Додайте чисті фото товару або HTTPS-посилання на них.')
+        if len(files) + len(linked_photos) > ai_import.PHOTO_LIMIT:
             raise ValueError('Можна додати до шести фотографій.')
         photos = [ai_import.normalized_image(file) for file in files]
         base, key = ai_import.storage_settings() if photos else (None, None)
     except (ValueError, ai_import.ImportErrorMessage) as error:
         return jsonify(error=str(error)), 400
 
-    paths, urls = [], []
+    paths, urls = [], list(linked_photos)
     external_id = 'ai-' + draft_id
     committing = False
     error_message = 'Не вдалося зберегти чернетку. Спробуйте ще раз.'
@@ -832,11 +857,16 @@ def ai_save():
                 cur.execute('SELECT id FROM public.products WHERE external_id = %s LIMIT 1', (external_id,))
                 existing = cur.fetchone()
                 if existing:
-                    return jsonify(url=url_for('product_detail', product_id=existing[0]))
+                    return jsonify(url=url_for(destination, product_id=existing[0]))
                 if supplier_id is not None:
                     cur.execute('SELECT id FROM public.suppliers WHERE id = %s FOR KEY SHARE', (supplier_id,))
                     if cur.fetchone() is None:
                         return jsonify(error='Постачальника вже немає. Виберіть іншого або залиште поле порожнім.'), 400
+                if prom_quick:
+                    cur.execute('SELECT id FROM autopost_ai.stores WHERE id=ANY(%s) AND is_active FOR SHARE',
+                                (store_ids,))
+                    if len(cur.fetchall()) != len(store_ids):
+                        return jsonify(error='Список активних магазинів змінився. Оновіть сторінку.'), 400
                 for photo in photos:
                     path = f'{draft_id}/{secrets.token_hex(16)}.jpg'
                     paths.append(path)
@@ -848,6 +878,8 @@ def ai_save():
                     (supplier_id, external_id, *values[:-1], Json(urls), Json(attributes)),
                 )
                 product_id = cur.fetchone()[0]
+                if prom_quick:
+                    prom_store_jobs.create_drafts(cur, product_id, store_ids)
             committing = True
             conn.commit()
     except (psycopg2.Error, RuntimeError, OSError, ValueError) as error:
@@ -863,7 +895,7 @@ def ai_save():
                 error_message = 'Не вдалося завантажити фото. Перевірте сховище або повторіть спробу.'
         return jsonify(error=error_message), error_status
     flash('Товар зі скриншотів збережено.', 'ok')
-    return jsonify(url=url_for('product_detail', product_id=product_id))
+    return jsonify(url=url_for(destination, product_id=product_id))
 
 
 @app.post('/products/<int:product_id>/delete')
@@ -1070,6 +1102,7 @@ def sync_supplier(sid):
 
 
 epicentr_views.register(app, lambda: get_db())
+prom_multi_views.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
 

@@ -8,6 +8,7 @@ import supplier_sync
 import publish_queue
 import olx_maintenance
 import prom_supplier_feeds
+import prom_store_jobs
 import epicentr
 import epicentr_pim
 
@@ -29,6 +30,7 @@ def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed)
             ('publications',lambda:publish_queue.run_due(factory)),
             ('maintenance',lambda:olx_maintenance.run_due(factory)),
             ('reconciliation',lambda:publish_queue.reconcile_due(factory)),
+            ('prom_stores',lambda:prom_store_jobs.run_pending(factory)),
             ('prom_feeds',lambda:prom_supplier_feeds.run_pending(factory)),
             ('epicentr_categories',lambda:epicentr_pim.update_categories(factory)),
             ('epicentr_feeds',lambda:epicentr.run_pending(factory)),

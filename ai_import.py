@@ -99,7 +99,7 @@ def normalized_image(upload):
         raise ImportErrorMessage('Не вдалося прочитати зображення. Підтримуються JPEG, PNG і WebP.') from None
 
 
-def analyze_images(images, model=None):
+def analyze_images(images, model=None, *, prom=False):
     key = os.getenv('OPENAI_API_KEY')
     if not key:
         raise ImportErrorMessage('AI-аналіз недоступний: на сервері не налаштовано OpenAI API.')
@@ -112,7 +112,9 @@ def analyze_images(images, model=None):
     } for image in images)
     payload = {
         'model': model or os.getenv('OPENAI_MODEL', 'gpt-4.1-mini'), 'store': False,
-        'instructions': INSTRUCTIONS, 'input': [{'role': 'user', 'content': content}],
+        'instructions': INSTRUCTIONS + ("\nFor category, give the most specific relevant Prom.ua category name "
+                                       "when confident. Do not invent its numeric ID." if prom else ''),
+        'input': [{'role': 'user', 'content': content}],
         'max_output_tokens': 4500,
         'text': {'format': {
             'type': 'json_schema', 'name': 'product_draft', 'strict': True,

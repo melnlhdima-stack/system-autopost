@@ -1,0 +1,40 @@
+{% macro store_form(store) %}
+<form method="post" class="fields">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if store %}<input type="hidden" name="id" value="{{ store.id }}">{% endif %}
+    <label>Назва магазину<input name="name" maxlength="150" value="{{ store.name if store else '' }}" required></label>
+    <label>Токен Prom.ua<input name="prom_api_token" type="password" autocomplete="new-password" maxlength="512" {% if store %}placeholder="Заповніть лише для заміни"{% else %}required{% endif %}></label>
+    <label class="wide">Стиль подачі<textarea name="style_prompt" maxlength="2000">{{ store.style_prompt if store else '' }}</textarea></label>
+    <label class="check"><input type="checkbox" name="is_active" value="yes" {% if not store or store.is_active %}checked{% endif %}> Активний магазин</label>
+    <p><button>{{ 'Зберегти магазин' if store else 'Додати магазин' }}</button></p>
+</form>
+{% endmacro %}
+
+<h1>Магазини Prom.ua</h1>
+<p><a class="btn" href="{{ url_for('ai_draft', prom=1) }}">Швидке додавання зі скриншота</a> <a href="{{ url_for('prom_multi.tiers') }}">Націнки магазинів</a></p>
+{% for type, message in get_flashed_messages(with_categories=true) %}
+<p class="{{ 'status' if type == 'ok' else 'error' }}">{{ message }}</p>
+{% endfor %}
+<section class="card">
+    <h2>Додати магазин</h2>
+    {{ store_form(none) }}
+</section>
+{% for store in stores %}
+<section class="card">
+    <h2>{{ store.name }}</h2>
+    {{ store_form(store) }}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="id" value="{{ store.id }}">
+        <input type="hidden" name="action" value="check">
+        <button>Перевірити API</button>
+        {% if store.connection_status %}<span>{{ store.connection_status }} · {{ store.checked_at }}</span>{% endif %}
+    </form>
+</section>
+{% endfor %}
+<section class="card">
+    <h2>Картки магазинів</h2>
+    {% for product in products %}
+    <p><a href="{{ url_for('prom_multi.cards', product_id=product.id) }}">{{ product.title }}</a></p>
+    {% else %}<p>Поки немає карток для магазинів.</p>{% endfor %}
+</section>
