@@ -5,7 +5,7 @@ from decimal import Decimal, InvalidOperation
 
 from psycopg2.extras import Json, RealDictCursor
 
-DAILY_LIMIT_DEFAULT = '20'
+DAILY_LIMIT_DEFAULT = '50'
 # Published Standard token rates in USD per million at implementation.
 DEFAULT_RATES = {
     'gpt-4o-mini': ('0.15', '0.60'),

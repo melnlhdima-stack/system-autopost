@@ -1,4 +1,5 @@
 <h1>{{ 'Швидке додавання зі скриншота · Prom.ua' if prom_quick else 'AI-імпорт зі скриншотів' }}</h1>
+{% if not prom_quick %}<p><a class="btn" href="{{ url_for('olx_screenshots.workspace') }}">Пакетне додавання зі скриншотів на OLX</a></p>{% endif %}
 {% if prom_quick and not prom_stores %}<p class="notice">Спочатку <a href="{{ url_for('prom_multi.stores') }}">додайте активний магазин Prom.ua</a>.</p>{% endif %}
 <p>Додайте до {{ screenshot_limit }} скриншотів одного товару. AI заповнить чернетку, яку можна відредагувати перед збереженням.</p>
 <p id="ai-usage" class="muted" role="status" data-url="{{ url_for('ai_daily_usage') }}"></p>

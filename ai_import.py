@@ -99,7 +99,7 @@ def normalized_image(upload):
         raise ImportErrorMessage('Не вдалося прочитати зображення. Підтримуються JPEG, PNG і WebP.') from None
 
 
-def analyze_images(images, model=None, *, prom=False):
+def analyze_images(images, model=None, *, prom=False, supplier_prices=False):
     key = os.getenv('OPENAI_API_KEY')
     if not key:
         raise ImportErrorMessage('AI-аналіз недоступний: на сервері не налаштовано OpenAI API.')
@@ -110,10 +110,17 @@ def analyze_images(images, model=None, *, prom=False):
         'type': 'input_image', 'detail': 'high',
         'image_url': 'data:image/jpeg;base64,' + base64.b64encode(image).decode('ascii'),
     } for image in images)
+    instructions = INSTRUCTIONS
+    if prom:
+        instructions += ('\nFor category, give the most specific relevant Prom.ua category name '
+                         'when confident. Do not invent its numeric ID.')
+    if supplier_prices:
+        instructions += ('\nThe user confirmed the displayed supplier prices are their purchase prices. '
+                         'Use the unambiguous current UAH price of this product even without a wholesale label. '
+                         'Ignore crossed-out prices and leave the price null if several prices could apply.')
     payload = {
         'model': model or os.getenv('OPENAI_MODEL', 'gpt-4.1-mini'), 'store': False,
-        'instructions': INSTRUCTIONS + ("\nFor category, give the most specific relevant Prom.ua category name "
-                                       "when confident. Do not invent its numeric ID." if prom else ''),
+        'instructions': instructions,
         'input': [{'role': 'user', 'content': content}],
         'max_output_tokens': 4500,
         'text': {'format': {

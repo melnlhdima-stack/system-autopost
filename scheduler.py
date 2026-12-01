@@ -27,7 +27,7 @@ def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed)
         results = {'status':'success'}
         tasks = (
             ('suppliers',lambda:supplier_sync.run_due(factory,download,parse)),
-            ('publications',lambda:publish_queue.run_due(factory)),
+            ('publications',lambda:publish_queue.run_due(factory,limit=10)),
             ('maintenance',lambda:olx_maintenance.run_due(factory)),
             ('reconciliation',lambda:publish_queue.reconcile_due(factory)),
             ('prom_stores',lambda:prom_store_jobs.run_pending(factory)),

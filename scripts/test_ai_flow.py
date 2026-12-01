@@ -40,6 +40,77 @@ from scripts.release_checks import catalog_smoke
 from werkzeug.serving import make_server
 
 
+def verify_olx_screenshot_batch(factory, client, headers, account_id, config):
+    base = 'https://localhost'
+    csrf = {'csrf': 'fixture-csrf'}
+    c = client()
+    draft = {'title': 'Зручна жіноча демісезонна куртка', 'purchase_price': '300.15',
+             'description': 'Легка куртка на блискавці з двома бічними кишенями.',
+             'available': 'yes', 'color': 'Чорний'}
+    with patch.object(app, 'get_db', factory), patch.dict(os.environ, dict(config, AI_DAILY_LIMIT='100')), \
+            patch('ai_import.analyze_images', return_value=(draft, None)) as model:
+        page = c.get('/ai-import/olx', base_url=base, headers=headers)
+        assert page.status_code == 200 and b'data-batch-limit="50"' in page.data
+        with patch('olx_api.categories', return_value={'data': [{'id': 100, 'name': 'Куртки'}]}):
+            categories = c.get('/ai-import/olx/categories', query_string={'account_id': account_id},
+                               base_url=base, headers=headers)
+        assert categories.json == {'entries': [{'id': '100', 'name': 'Куртки'}]}
+
+        def recognize(i, supplier_prices=True):
+            screenshot = io.BytesIO()
+            Image.new('RGB', (25 + i, 40), (190, i, 40)).save(screenshot, 'PNG')
+            screenshot.seek(0)
+            form = csrf | {'olx_batch': 'yes', 'screenshots': (screenshot, f'item-{i}.png')}
+            if supplier_prices:
+                form['olx_supplier_prices'] = 'yes'
+            response = client().post('/ai-import/analyze', base_url=base, headers=headers, data=form)
+            assert response.status_code == 200, response.json
+            return response.json
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            previews = list(pool.map(recognize, range(50)))
+        assert model.call_count == 50 and model.call_args.kwargs == {'supplier_prices': True}
+        assert len({preview['analysis_token'] for preview in previews}) == 50
+        assert recognize(0)['cached'] is True
+        alternate = recognize(0, supplier_prices=False)
+        data = csrf | {'olx_batch': 'yes', 'olx_account_id': account_id, 'olx_category_id': '100',
+                       'photo_urls': 'https://example.org/olx-clean.jpg', 'city_id': '1',
+                       'contact_name': 'Fixture', 'phone': '+380000000000', 'available': 'yes',
+                       'title': draft['title'], 'description': draft['description'],
+                       'purchase_price': '300.15', 'markup_uah': '90.85', 'confirm': 'yes'}
+
+        def submit_preview(preview, **overrides):
+            return client().post('/ai-import/save', base_url=base, headers=headers,
+                                 data=data | {'analysis_token': preview['analysis_token']} | overrides)
+
+        assert submit_preview(previews[0], confirm='').status_code == 400
+        assert submit_preview(previews[3], phone='invalid').status_code == 400
+        assert submit_preview(previews[3], markup_uah='-1').status_code == 400
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            submitted = list(pool.map(submit_preview, [previews[0], alternate]))
+        assert [result.status_code for result in submitted] == [200, 200]
+        assert sum(bool(result.json.get('duplicate')) for result in submitted) == 1
+        first = submitted[0].json['publication_id']
+        assert submitted[1].json['publication_id'] == first
+        second = submit_preview(previews[1], markup_uah='25', olx_category_id='101').json['publication_id']
+        with closing(factory()) as conn, conn.cursor() as cur:
+            cur.execute('''SELECT b.status,b.olx_category_id,p.sale_price,j.payload
+                FROM public.publications b JOIN public.products p ON p.id=b.product_id
+                JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=b.id
+                WHERE b.id=ANY(%s) ORDER BY b.id''', ([first, second],))
+            rows = cur.fetchall()
+        assert [(state, cid, price) for state, cid, price, _ in rows] == [
+            ('queued', '100', Decimal('391.00')), ('queued', '101', Decimal('325.15'))]
+        assert all(payload['description'].startswith(publish_queue.SHIPPING_INTRO) for *_, payload in rows)
+
+        with patch('olx_api.validate_category'), patch('olx_api.request_json', side_effect=[
+            {'data': []}, {'data': {'id': 9910, 'status': 'active'}},
+            {'data': []}, {'data': {'id': 9911, 'status': 'new'}},
+        ]) as remote:
+            assert publish_queue.run_due(factory) == [dict(id=pid, state='submitted') for pid in (first, second)]
+            assert [call.args[2]['price']['value'] for call in remote.call_args_list if len(call.args) > 2] == [391, 325.15]
+
+
 def verify_prom_multistore(factory, client, credentials):
     headers = credentials
     csrf = {'csrf': 'fixture-csrf'}
@@ -822,6 +893,8 @@ def main():
         assert stock_offer.findtext('availability') == 'in_stock'
     with patch.object(app, 'get_db', factory):
         verify_prom_multistore(factory, client, credentials)
+    verify_olx_screenshot_batch(factory, client, credentials, aid, settings)
+    print('OLX screenshot batch passed: 50 analyses, price overrides, atomic queue and deduplicated posts')
     print('Prom multistore integration passed: encrypted tokens, pricing, review, import and stock sync')
     print('Epicentr XML integration passed: category, AI content, attribute codes and availability')
     print('ROZETKA XML integration passed: mapping and stock updates')
