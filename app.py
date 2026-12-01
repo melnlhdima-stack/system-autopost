@@ -18,6 +18,7 @@ import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
 import rozetka
+import epicentr_views
 from psycopg2.extras import RealDictCursor, Json, execute_values
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -56,7 +57,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover', 'rozetka_feed'):
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover', 'rozetka_feed', 'epicentr.feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -1068,6 +1069,7 @@ def sync_supplier(sid):
     return redirect(url_for('suppliers'))
 
 
+epicentr_views.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
 
