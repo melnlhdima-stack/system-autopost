@@ -15,6 +15,28 @@
         <p><button>Відкрити</button> <a href="/suppliers">Додати постачальника</a></p>
     </form>
 </section>
+<section class="card">
+    <h2>Прайс за посиланням</h2>
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="create">
+        <label>Назва постачальника<input name="supplier_name" maxlength="200" required></label>
+        <label>HTTPS-посилання на XML/YML<input name="source_url" type="url" maxlength="4096" required></label>
+        <label><input type="checkbox" name="full_snapshot" value="yes"> Прайс містить увесь каталог</label>
+        <p><button>Створити XML-фід</button></p>
+    </form>
+</section>
+<section class="card">
+    <h2>Довідник категорій ROZETKA</h2>
+    <p>Завантажте кінцеві категорії з довідника продавця як TSV у UTF-8, по одному запису на рядок: ID, табуляція, назва. Імпорт замінює список для нових зіставлень.</p>
+    <p>Однозначні збіги назв підставляються автоматично. Категорії без збігу доступні нижче для перевірки.</p>
+    <form method="post" enctype="multipart/form-data">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="directory">
+        <label>Файл TSV<input name="directory" type="file" accept=".tsv,.txt" required></label>
+        <p><button>Завантажити довідник</button></p>
+    </form>
+</section>
 {% if supplier %}
 <section class="card">
     <h2>{{ supplier.name }}</h2>

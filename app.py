@@ -18,7 +18,7 @@ import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
 import rozetka
-from psycopg2.extras import RealDictCursor, Json
+from psycopg2.extras import RealDictCursor, Json, execute_values
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
 app = Flask(__name__)
@@ -64,6 +64,8 @@ def protect_application():
     if not (auth and auth.type == 'basic' and hmac.compare_digest((auth.username or '').encode(), ADMIN_USERNAME.encode()) and hmac.compare_digest((auth.password or '').encode(), ADMIN_PASSWORD.encode())):
         return Response('Authorization required', status=401, headers={'WWW-Authenticate':'Basic realm="System AutoPost"'})
     if request.method == 'POST':
+        if request.endpoint == 'rozetka_workspace':
+            request.max_content_length = 2_100_000
         if request.endpoint in ('ai_analyze', 'ai_save'):
             request.max_content_length = ai_import.REQUEST_LIMIT
             request.max_form_parts = 64
@@ -179,16 +181,46 @@ def rozetka_workspace():
         with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             if request.method == 'POST':
                 action = request.form.get('action')
-                if action == 'enable' and sid:
-                    cur.execute("""UPDATE public.suppliers SET auto_sync=true
-                        WHERE id=%s AND active AND source_type IN ('xml','yml') AND feed_url IS NOT NULL
-                        RETURNING id""", (sid,))
-                    if not cur.fetchone():
+                if action == 'directory':
+                    upload = request.files.get('directory')
+                    if not upload:
+                        raise ValueError('Оберіть файл довідника.')
+                    records = rozetka.parse_directory(upload.stream.read(2_000_001))
+                    cur.execute('DELETE FROM autopost_ai.rozetka_category_directory')
+                    execute_values(cur, """INSERT INTO autopost_ai.rozetka_category_directory
+                        (rozetka_id,name,normalized_name) VALUES %s""", records)
+                    cur.execute('SELECT supplier_id FROM autopost_ai.rozetka_feeds')
+                    for feed in cur.fetchall():
+                        rozetka.auto_map_categories(cur, feed['supplier_id'])
+                elif action in ('enable', 'create'):
+                    if action == 'create':
+                        name = request.form.get('supplier_name', '').strip()
+                        source = request.form.get('source_url', '').strip()
+                        parsed = urlsplit(source)
+                        if not name or len(name) > 200 or '\x00' in name:
+                            raise ValueError('Вкажіть назву постачальника.')
+                        if (len(source) > 4096 or any(char.isspace() for char in source)
+                                or parsed.scheme != 'https' or not parsed.hostname
+                                or parsed.username is not None or parsed.password is not None
+                                or parsed.port not in (None, 443) or parsed.fragment):
+                            raise ValueError('Вкажіть публічне HTTPS-посилання на XML/YML.')
+                        cur.execute("""INSERT INTO public.suppliers
+                            (name,feed_url,source_type,active,auto_sync,sync_interval,markup_type,markup_percent,markup_fixed)
+                            VALUES (%s,%s,'yml',true,true,15,'percent',0,0) RETURNING id""",
+                            (name, source))
+                    else:
+                        cur.execute("""UPDATE public.suppliers SET auto_sync=true
+                            WHERE id=%s AND active AND source_type IN ('xml','yml') AND feed_url IS NOT NULL
+                            RETURNING id""", (sid,))
+                    supplier_row = cur.fetchone()
+                    if not supplier_row:
                         raise ValueError('Оберіть активного постачальника з XML/YML-фідом.')
+                    sid = supplier_row['id']
                     cur.execute("""INSERT INTO autopost_ai.rozetka_feeds (supplier_id,token,full_snapshot)
                         VALUES (%s,%s,%s) ON CONFLICT (supplier_id)
                         DO UPDATE SET full_snapshot=EXCLUDED.full_snapshot""",
                         (sid, secrets.token_urlsafe(32), request.form.get('full_snapshot') == 'yes'))
+                    rozetka.auto_map_categories(cur, sid)
                 elif action == 'map' and sid:
                     source = request.form.get('source_category', '')
                     name = request.form.get('category_name', '').strip()
