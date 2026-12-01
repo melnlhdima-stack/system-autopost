@@ -17,6 +17,7 @@ import supplier_sync
 import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
+import rozetka
 from psycopg2.extras import RealDictCursor, Json
 from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
@@ -55,7 +56,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover'):
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover', 'rozetka_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -167,6 +168,102 @@ def product_photo_url(value):
 
 
 app.jinja_env.filters['product_photo_url'] = product_photo_url
+
+
+@app.route('/rozetka', methods=['GET', 'POST'])
+def rozetka_workspace():
+    session.setdefault('csrf', secrets.token_hex(32))
+    selected = request.form.get('supplier_id') if request.method == 'POST' else request.args.get('supplier_id')
+    try:
+        sid = operations.positive_id(selected) if selected else None
+        with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            if request.method == 'POST':
+                action = request.form.get('action')
+                if action == 'enable' and sid:
+                    cur.execute("""UPDATE public.suppliers SET auto_sync=true
+                        WHERE id=%s AND active AND source_type IN ('xml','yml') AND feed_url IS NOT NULL
+                        RETURNING id""", (sid,))
+                    if not cur.fetchone():
+                        raise ValueError('Оберіть активного постачальника з XML/YML-фідом.')
+                    cur.execute("""INSERT INTO autopost_ai.rozetka_feeds (supplier_id,token,full_snapshot)
+                        VALUES (%s,%s,%s) ON CONFLICT (supplier_id)
+                        DO UPDATE SET full_snapshot=EXCLUDED.full_snapshot""",
+                        (sid, secrets.token_urlsafe(32), request.form.get('full_snapshot') == 'yes'))
+                elif action == 'map' and sid:
+                    source = request.form.get('source_category', '')
+                    name = request.form.get('category_name', '').strip()
+                    category = operations.positive_id(request.form.get('rozetka_id'))
+                    if not source or not 1 <= len(name) <= 255 or '\x00' in name or '\x00' in source:
+                        raise ValueError('Вкажіть назву і ID категорії ROZETKA.')
+                    cur.execute("""INSERT INTO autopost_ai.rozetka_categories
+                            (supplier_id,source_category,rozetka_id,name)
+                        SELECT f.supplier_id,%s,%s,%s FROM autopost_ai.rozetka_feeds f
+                        WHERE f.supplier_id=%s AND EXISTS (
+                            SELECT 1 FROM public.products p
+                            WHERE p.supplier_id=f.supplier_id AND p.category=%s)
+                        ON CONFLICT (supplier_id,source_category)
+                        DO UPDATE SET rozetka_id=EXCLUDED.rozetka_id,name=EXCLUDED.name
+                        RETURNING id""", (source, category, name, sid, source))
+                    if not cur.fetchone():
+                        raise ValueError('Категорія постачальника недоступна.')
+                else:
+                    raise ValueError('Оберіть дію для фіда.')
+                flash('Налаштування ROZETKA збережено.', 'ok')
+                return redirect(url_for('rozetka_workspace', supplier_id=sid), code=303)
+            cur.execute("""SELECT s.id,s.name,s.last_sync_at,f.token,f.full_snapshot
+                FROM public.suppliers s LEFT JOIN autopost_ai.rozetka_feeds f ON f.supplier_id=s.id
+                WHERE s.active AND s.source_type IN ('xml','yml') AND s.feed_url IS NOT NULL
+                ORDER BY s.name,s.id""")
+            suppliers = cur.fetchall()
+            supplier = next((row for row in suppliers if row['id'] == sid), None)
+            categories = []
+            if supplier and supplier['token']:
+                cur.execute("""SELECT p.category,COUNT(*) AS count,MIN(p.title) AS example,
+                        c.rozetka_id,c.name
+                    FROM public.products p LEFT JOIN autopost_ai.rozetka_categories c
+                        ON c.supplier_id=p.supplier_id AND c.source_category=p.category
+                    WHERE p.supplier_id=%s AND p.external_id IS NOT NULL
+                        AND p.external_id NOT LIKE 'ai-%%'
+                    GROUP BY p.category,c.rozetka_id,c.name ORDER BY p.category""", (sid,))
+                categories = cur.fetchall()
+    except ValueError as exc:
+        flash(str(exc), 'error')
+        return redirect(url_for('rozetka_workspace'), code=303)
+    except (psycopg2.Error, RuntimeError) as exc:
+        app.logger.warning('ROZETKA workspace failed: %s', type(exc).__name__)
+        abort(503)
+    return render_template('index.html', page='rozetka', suppliers=suppliers, supplier=supplier,
+                           categories=categories, csrf=session['csrf'])
+
+
+@app.get('/rozetka/feeds/<token>.xml')
+def rozetka_feed(token):
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        abort(404)
+    try:
+        with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT f.supplier_id FROM autopost_ai.rozetka_feeds f
+                JOIN public.suppliers s ON s.id=f.supplier_id AND s.active
+                WHERE f.token=%s""", (token,))
+            feed = cur.fetchone()
+            if not feed:
+                abort(404)
+            cur.execute("""SELECT p.id,p.title,p.description,p.brand,p.sku,p.sale_price,p.images,p.attributes,
+                    c.id AS category_key,c.rozetka_id,c.name AS category_name,stock.quantity AS stock
+                FROM public.products p
+                JOIN autopost_ai.rozetka_categories c
+                    ON c.supplier_id=p.supplier_id AND c.source_category=p.category
+                JOIN autopost_ai.rozetka_stock stock
+                    ON stock.supplier_id=p.supplier_id AND stock.external_id=p.external_id
+                WHERE p.supplier_id=%s AND p.currency='UAH' AND p.sale_price>0
+                    AND p.external_id NOT LIKE 'ai-%%' ORDER BY p.id""", (feed['supplier_id'],))
+            payload = rozetka.build_feed(cur.fetchall())
+    except (psycopg2.Error, RuntimeError, ValueError) as exc:
+        app.logger.warning('ROZETKA feed failed: %s', type(exc).__name__)
+        abort(503)
+    if not payload:
+        return Response('Фід ще готується.', status=503, headers={'Retry-After': '300'})
+    return Response(payload, mimetype='application/xml')
 
 
 @app.route('/prom', methods=['GET', 'POST'])
