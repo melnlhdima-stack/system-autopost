@@ -126,7 +126,8 @@ def stock(factory, store_id, remote_id, token):
         price = None
     attributes = dict(local.get('attributes') or {})
     attributes.update(remote.get('attributes') if isinstance(remote.get('attributes'), dict) else {})
-    photos = (local.get('card') or {}).get('photos') or local.get('images') or remote.get('images') or []
+    raw_photos = (local.get('card') or {}).get('photos') or local.get('images') or remote.get('images') or []
+    photos = [image.get('url') if isinstance(image, dict) else image for image in raw_photos] if isinstance(raw_photos, list) else []
     return dict(remote_id=remote_id, sku=local.get('sku') or remote.get('sku'), price=price,
                 title=str(remote.get('name') or local.get('title') or '')[:230],
                 brand=local.get('brand'), attributes=attributes,

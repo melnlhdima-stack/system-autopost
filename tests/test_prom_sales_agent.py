@@ -49,11 +49,13 @@ class SalesAgentTest(unittest.TestCase):
         cur = factory.return_value.cursor.return_value.__enter__.return_value
         cur.fetchall.return_value = [dict(sku='MASTER', price=100, available=True, quantity=5, attributes={})]
         published = {'id': 21, 'sku': 'PROM', 'name': 'Куртка', 'status': 'on_display', 'price': '1100.00',
-                     'currency': 'UAH', 'presence': 'not_available', 'quantity_in_stock': 0}
+                     'currency': 'UAH', 'presence': 'not_available', 'quantity_in_stock': 0,
+                     'images': [{'url': 'https://images.example/prom.jpg'}]}
         with patch.object(agent.prom, 'call', return_value={'product': published}) as get:
             result = agent.stock(factory, 3, 21, 'store-token')
         get.assert_called_once_with('store-token', '/products/21')
         self.assertEqual(result['sku'], 'MASTER')
+        self.assertEqual(result['images'], ['https://images.example/prom.jpg'])
         self.assertFalse(result['available'])
         self.assertEqual(result['price'], Decimal('1100.00'))
         self.assertIsNone(order_quote(result, self.details))
