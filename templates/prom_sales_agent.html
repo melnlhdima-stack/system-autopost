@@ -1,4 +1,4 @@
-<h1>Агент продажів Prom.ua</h1>
+<h1>Агенти продажів маркетплейсів</h1>
 <p><a href="{{ url_for('prom_multi.stores') }}">До магазинів Prom.ua</a></p>
 {% if unavailable %}
 <p class="error">Журнал агента тимчасово недоступний.</p>
@@ -26,5 +26,28 @@
 <section class="card">
     <h2>Діалоги для менеджера</h2>
     <ul>{% for item in handoffs %}<li>{{ item.name }} · чат <code>{{ item.room_ident }}</code> · {{ item.updated_at }}</li>{% endfor %}</ul>
+</section>
+{% endif %}
+{% if not unavailable %}
+<section class="card">
+    <h2>OLX і ROZETKA</h2>
+    <h3>Діалоги для менеджера</h3>
+    <ul>
+    {% for item in market_rooms %}
+    <li>{{ item.channel|upper }} · акаунт {{ item.account_id }} · чат <code>{{ item.thread_id }}</code>
+        {% if item.state == 'review' %} · перевірити оформлення заявки{% endif %}</li>
+    {% else %}
+    <li>Діалогів для менеджера немає.</li>
+    {% endfor %}
+    </ul>
+    <h3>Заявки SalesDrive</h3>
+    <ul>
+    {% for item in market_orders %}
+    <li>{{ item.channel|upper }} · <code>{{ item.external_id }}</code> ·
+        {% if item.status == 'created' %}заявка №{{ item.crm_order_id }}{% else %}потребує звірки{% endif %}</li>
+    {% else %}
+    <li>Заявок ще немає.</li>
+    {% endfor %}
+    </ul>
 </section>
 {% endif %}
