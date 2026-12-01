@@ -75,6 +75,18 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
                   AND EXISTS (SELECT 1 FROM autopost_ai.prom_supplier_feeds
                               WHERE supplier_id=%s AND full_snapshot IS TRUE)""",
                 (sid, [row[1] for row in rows], sid))
+            cur.execute("SELECT full_snapshot FROM autopost_ai.rozetka_feeds WHERE supplier_id=%s", (sid,))
+            rozetka = cur.fetchone()
+            if rozetka:
+                execute_batch(cur, """INSERT INTO autopost_ai.rozetka_stock (supplier_id,external_id,quantity)
+                    VALUES (%s,%s,%s) ON CONFLICT (supplier_id,external_id)
+                    DO UPDATE SET quantity=EXCLUDED.quantity""",
+                    [(sid, row[1], (row[10] or 0) if row[11] is not False else 0) for row in rows],
+                    page_size=200)
+                if rozetka['full_snapshot']:
+                    cur.execute("""UPDATE autopost_ai.rozetka_stock SET quantity=0
+                        WHERE supplier_id=%s AND quantity>0 AND NOT (external_id=ANY(%s))""",
+                        (sid, [row[1] for row in rows]))
             cur.execute("UPDATE public.suppliers SET last_sync_at=NOW() WHERE id=%s", (sid,))
             cur.execute("""INSERT INTO public.sync_logs
                 (supplier_id,status,total_products,added_products,updated_products,error_count,finished_at)
@@ -100,8 +112,9 @@ def run_due(get_db, download, parse, *, limit=5):
         raise ValueError('Invalid supplier batch size')
     with closing(get_db()) as conn, conn.cursor() as cur:
         prom_only = os.getenv('SUPPLIER_AUTO_SYNC_PROM_ONLY') == '1'
-        scope = (" AND EXISTS (SELECT 1 FROM autopost_ai.prom_supplier_feeds f "
-                 "WHERE f.supplier_id=s.id)") if prom_only else ""
+        scope = (" AND (EXISTS (SELECT 1 FROM autopost_ai.prom_supplier_feeds f "
+                 "WHERE f.supplier_id=s.id) OR EXISTS (SELECT 1 FROM autopost_ai.rozetka_feeds r "
+                 "WHERE r.supplier_id=s.id))") if prom_only else ""
         cur.execute("SELECT id FROM public.suppliers s WHERE " + DUE + scope +
                     " ORDER BY last_sync_at NULLS FIRST,id LIMIT %s", (limit,))
         ids = [row[0] for row in cur.fetchall()]

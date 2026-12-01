@@ -565,6 +565,39 @@ def main():
 
 
     asyncio.run(verify_prom_enrichment())
+    with patch.object(app, 'get_db', side_effect=factory):
+        c = client()
+        rozetka_path = f'/rozetka?supplier_id={sid}'
+        assert c.get(rozetka_path, headers=credentials).status_code == 200
+        options = dict(csrf='fixture-csrf', supplier_id=str(sid))
+        assert c.post('/rozetka', headers=credentials,
+                      data=dict(options, action='enable', full_snapshot='yes')).status_code == 303
+        feed_data = fixture_feed.replace(
+            b'<name>Feed item</name>',
+            b'<name>Stock fixture</name><vendor>Fixture</vendor><description>Product description</description>'
+            b'<categoryId>17</categoryId><stock_quantity>3</stock_quantity><param name="Color">Black</param>',
+        )
+        app.supplier_sync.sync_one(factory, lambda _: feed_data, app.parse_feed, sid)
+        with closing(factory()) as conn, conn.cursor() as cur:
+            cur.execute('SELECT token FROM autopost_ai.rozetka_feeds WHERE supplier_id=%s', (sid,))
+            rozetka_token = cur.fetchone()[0]
+        xml_path = f'/rozetka/feeds/{rozetka_token}.xml'
+        assert c.get(xml_path).status_code == 503
+        assert c.post('/rozetka', headers=credentials, data=dict(
+            options, action='map', source_category='17', rozetka_id='391', category_name='Куртки',
+        )).status_code == 303
+        root = fromstring(c.get(xml_path).data)
+        assert root.find('.//category').get('rz_id') == '391'
+        offer = root.find('.//offer')
+        assert offer.get('available') == 'true' and offer.findtext('stock_quantity') == '3'
+        with closing(factory()) as conn, conn, conn.cursor() as cur:
+            cur.execute('UPDATE suppliers SET last_sync_at=NULL WHERE id=%s', (sid,))
+        changed = feed_data.replace(b'<stock_quantity>3', b'<stock_quantity>0')
+        app.supplier_sync.sync_one(factory, lambda _: changed, app.parse_feed, sid, automatic=True)
+        updated = fromstring(c.get(xml_path).data).find('.//offer')
+        assert updated.get('id') == offer.get('id')
+        assert updated.get('available') == 'false' and updated.findtext('stock_quantity') == '0'
+    print('ROZETKA XML integration passed: mapping and stock updates')
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')
     print('OLX maintenance integration passed: price, deactivate, no reactivation, disabled mode, ambiguous write')

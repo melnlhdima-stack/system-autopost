@@ -1,0 +1,59 @@
+<h1>ROZETKA</h1>
+{% for type, message in get_flashed_messages(with_categories=true) %}
+<p class="{{ 'status' if type == 'ok' else 'error' }}">{{ message }}</p>
+{% endfor %}
+<section class="card">
+    <form method="get">
+        <label>Постачальник
+            <select name="supplier_id" required>
+                <option value="">Оберіть XML/YML-постачальника</option>
+                {% for row in suppliers %}
+                <option value="{{ row.id }}" {% if supplier and row.id == supplier.id %}selected{% endif %}>{{ row.name }}</option>
+                {% endfor %}
+            </select>
+        </label>
+        <p><button>Відкрити</button> <a href="/suppliers">Додати постачальника</a></p>
+    </form>
+</section>
+{% if supplier %}
+<section class="card">
+    <h2>{{ supplier.name }}</h2>
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="supplier_id" value="{{ supplier.id }}">
+        <input type="hidden" name="action" value="enable">
+        <label><input type="checkbox" name="full_snapshot" value="yes" {% if supplier.full_snapshot %}checked{% endif %}>
+            Прайс містить увесь каталог. Зниклі товари позначати як відсутні
+        </label>
+        <p><button>{{ 'Зберегти' if supplier.token else 'Створити XML-фід' }}</button></p>
+    </form>
+    {% if supplier.token %}
+    <label>Посилання XML для ROZETKA
+        <input readonly value="{{ url_for('rozetka_feed', token=supplier.token, _external=True, _scheme='https') }}">
+    </label>
+    <p>Останнє оновлення постачальника: {{ supplier.last_sync_at or 'очікується' }}</p>
+    <p>Для початку перевірте фід у валідаторі ROZETKA.</p>
+    {% endif %}
+</section>
+{% if supplier.token %}
+<section class="card">
+    <h2>Зіставлення категорій</h2>
+    <p>Назву та ID кінцевої категорії можна знайти в кабінеті продавця ROZETKA, у розділі «Довідники».</p>
+    {% for row in categories %}
+    <h3>{{ row.category or 'Без категорії' }} ({{ row.count }})</h3>
+    <p>{{ row.example }}</p>
+    {% if row.category %}
+    <form method="post" class="fields">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="supplier_id" value="{{ supplier.id }}">
+        <input type="hidden" name="action" value="map">
+        <input type="hidden" name="source_category" value="{{ row.category }}">
+        <label>ID категорії ROZETKA<input name="rozetka_id" inputmode="numeric" required value="{{ row.rozetka_id or '' }}"></label>
+        <label>Назва категорії ROZETKA<input name="category_name" maxlength="255" required value="{{ row.name or '' }}"></label>
+        <p><button>Зберегти категорію</button></p>
+    </form>
+    {% endif %}
+    {% else %}<p>Категорії з’являться після імпорту прайсу постачальника.</p>{% endfor %}
+</section>
+{% endif %}
+{% endif %}
