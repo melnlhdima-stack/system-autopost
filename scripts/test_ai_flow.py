@@ -676,6 +676,20 @@ def main():
         assert len(offer.findtext('name')) <= 150 and offer.find('name').get('lang') == 'ua'
         assert offer.find("param[@paramcode='123']").get('valuecode') == 'blackcode'
         assert '<p>Флісова підкладка &amp; дві кишені</p>' == offer.findtext('description')
+        stock_path = f'/epicentr/feeds/{token}/stock.xml'
+        workspace_page = c.get(workspace, headers=credentials).data.decode()
+        assert 'Автосинхронізація та публікація ще не реалізовані' not in workspace_page
+        assert stock_path in workspace_page
+        stock_offer = fromstring(c.get(stock_path).data).find('./offers/offer')
+        assert stock_offer.attrib == offer.attrib
+        assert [field.tag for field in stock_offer] == ['price', 'availability']
+        with closing(factory()) as conn, conn, conn.cursor() as cur:
+            cur.execute("""UPDATE public.products SET sale_price=355, available=true, quantity=1
+                WHERE supplier_id=%s AND category='17'""", (sid,))
+        stock_offer = fromstring(c.get(stock_path).data).find('./offers/offer')
+        assert stock_offer.get('id') == offer.get('id')
+        assert stock_offer.findtext('price') == '355.00'
+        assert stock_offer.findtext('availability') == 'in_stock'
     print('Epicentr XML integration passed: category, AI content, attribute codes and availability')
     print('ROZETKA XML integration passed: mapping and stock updates')
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')

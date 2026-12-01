@@ -6,13 +6,13 @@
     <form method="get">
         <label>Постачальник
             <select name="supplier_id" required>
-                <option value="">Оберіть XML/YML-постачальника</option>
+                <option value="">{{ "Оберіть XML/YML-постачальника" if suppliers else "Немає активних XML/YML-постачальників" }}</option>
                 {% for row in suppliers %}
                 <option value="{{ row.id }}" {% if supplier and row.id == supplier.id %}selected{% endif %}>{{ row.name }}</option>
                 {% endfor %}
             </select>
         </label>
-        <p><button>Відкрити</button> <a href="/suppliers">Додати прайс постачальника</a></p>
+        <p>{% if suppliers %}<button>Відкрити</button> {% endif %}<a href="/suppliers">Додати прайс постачальника</a></p>
     </form>
 </section>
 {% if supplier %}
@@ -26,11 +26,31 @@
         <button>Створити XML-фід</button>
     </form>
     {% else %}
-    <label>Посилання на XML
-        <input readonly value="{{ url_for('epicentr.feed', token=supplier.token, _external=True, _scheme='https') }}">
+    <p>Прайс постачальника: {{ 'автооновлення ввімкнено' if supplier.auto_sync else 'автооновлення вимкнено' }}.</p>
+    {% if not supplier.auto_sync %}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="supplier_id" value="{{ supplier.id }}">
+        <input type="hidden" name="action" value="enable">
+        <button>Увімкнути автооновлення прайсу</button>
+    </form>
+    {% endif %}
+    <p>Останнє успішне оновлення прайсу: {{ supplier.last_sync_at or 'очікується' }}</p>
+    {% if not groups %}
+    <div class="notice">Фід створено. Перші групи з’являться після імпорту прайсу.</div>
+    {% elif not groups|selectattr('category_code')|list %}
+    <div class="notice">Товари завантажено. Очікується зіставлення категорій Епіцентру.</div>
+    {% elif not groups|selectattr('copy_ready')|list %}
+    <div class="notice">Категорії зіставлено. XML готується для товарів із заповненими обов’язковими характеристиками.</div>
+    {% endif %}
+    <label>XML для першого імпорту
+        <input type="url" readonly value="{{ url_for('epicentr.feed', token=supplier.token, _external=True, _scheme='https') }}">
     </label>
-    <p>Останнє оновлення постачальника: {{ supplier.last_sync_at or 'очікується' }}</p>
-    <p><a href="{{ url_for('epicentr.feed', token=supplier.token) }}" download="epicentr.xml">Завантажити XML</a></p>
+    <p><a href="{{ url_for('epicentr.feed', token=supplier.token) }}" download="epicentr.xml">Завантажити XML</a>. Після підготовки товарів додайте посилання в кабінеті Епіцентру в розділі «Імпорт» і подайте нові картки на модерацію.</p>
+    <label>XML для автооновлення цін і наявності
+        <input type="url" readonly value="{{ url_for('epicentr.feed', token=supplier.token, stock_only=true, _external=True, _scheme='https') }}">
+    </label>
+    <p>Після першого імпорту додайте це посилання в кабінеті Епіцентру в розділі «Імпорт» → «Автооновлення залишків». Артикули беруться з першого XML. <a href="https://supportm.epicentrk.ua/avtoonovlennya/">Інструкція Епіцентру</a></p>
     {% endif %}
 </section>
 {% if supplier.token %}

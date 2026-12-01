@@ -36,7 +36,7 @@ def register(app, get_db):
                         raise ValueError('Оберіть дію для фіда.')
                     flash('Налаштування Епіцентру збережено.', 'ok')
                     return redirect(url_for('.workspace', supplier_id=sid), code=303)
-                cur.execute("""SELECT s.id,s.name,s.last_sync_at,f.token FROM public.suppliers s
+                cur.execute("""SELECT s.id,s.name,s.last_sync_at,s.auto_sync,f.token FROM public.suppliers s
                     LEFT JOIN autopost_ai.epicentr_feeds f ON f.supplier_id=s.id
                     WHERE s.active AND s.source_type IN ('xml','yml') AND s.feed_url IS NOT NULL
                     ORDER BY s.name,s.id""")
@@ -54,8 +54,9 @@ def register(app, get_db):
         return render_template('index.html', page='epicentr', suppliers=suppliers, supplier=supplier,
                                groups=groups, csrf=session['csrf'])
 
-    @bp.get('/epicentr/feeds/<token>.xml')
-    def feed(token):
+    @bp.get('/epicentr/feeds/<token>.xml', defaults={'stock_only': False})
+    @bp.get('/epicentr/feeds/<token>/stock.xml', defaults={'stock_only': True})
+    def feed(token, stock_only):
         if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
             abort(404)
         try:
@@ -67,7 +68,7 @@ def register(app, get_db):
                 cur.execute(epicentr.PRODUCTS + ' AND f.token=%s AND content.payload IS NOT NULL'
                             ' ORDER BY c.category_code,p.id', (token,))
                 rows = cur.fetchall()
-            payload = epicentr.build_feed(rows)
+            payload = epicentr.build_feed(rows, stock_only=stock_only)
         except (psycopg2.Error, RuntimeError, ValueError) as exc:
             current_app.logger.warning('Epicentr feed failed: %s', type(exc).__name__)
             abort(503)

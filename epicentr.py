@@ -126,7 +126,7 @@ def normalize_content(data, product_id):
     return {'title': title.rstrip() + article, 'description': description}
 
 
-def build_feed(rows):
+def build_feed(rows, *, stock_only=False):
     document = Document()
 
     def add(parent, tag, value=None, *, cdata=False, **attrs):
@@ -157,6 +157,8 @@ def build_feed(rows):
         offer = add(offers, 'offer', id=f"SAP{row['id']}", available=str(available).lower())
         add(offer, 'price', row['sale_price'])
         add(offer, 'availability', 'in_stock' if available else 'out_of_stock')
+        if stock_only:
+            continue
         add(offer, 'category', row['category_name'], code=row['category_code'])
         add(offer, 'picture', ', '.join(dict.fromkeys(pictures)))
         add(offer, 'name', content['title'], lang='ua')
