@@ -119,7 +119,8 @@ def map_category(cur, supplier_id, form):
 def category_groups(cur, supplier_id):
     cur.execute("""SELECT p.category, COUNT(*) AS count, MIN(p.title) AS example,
             COUNT(content.sku) AS copy_ready, MIN(content.payload->>'title') AS example_copy, c.category_code,c.category_name,
-            c.attribute_set_code,c.attribute_set_name,c.attributes
+            c.attribute_set_code,c.attribute_set_name,
+            CASE WHEN NOT (c.attributes->0 ? 'sources') THEN c.attributes END AS attributes
         FROM public.products p
         LEFT JOIN autopost_ai.epicentr_categories c ON c.supplier_id=p.supplier_id AND c.source_category=p.category
         LEFT JOIN autopost_ai.ai_enriched_products content

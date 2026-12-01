@@ -599,6 +599,7 @@ def main():
         assert updated.get('id') == offer.get('id')
         assert updated.get('available') == 'false' and updated.findtext('stock_quantity') == '0'
     import epicentr
+    import epicentr_pim
     with patch.object(app, 'get_db', side_effect=factory):
         c = client()
         workspace = f'/epicentr?supplier_id={sid}'
@@ -610,21 +611,46 @@ def main():
             cur.execute('SELECT token FROM autopost_ai.epicentr_feeds WHERE supplier_id=%s', (sid,))
             token = cur.fetchone()[0]
             cur.execute("""UPDATE public.products
-                SET attributes=attributes || '{"Країна":"Україна"}'::jsonb
+                SET attributes=attributes || '{"Країна виробник":"Україна"}'::jsonb
                 WHERE supplier_id=%s AND category='17'""", (sid,))
         path = f'/epicentr/feeds/{token}.xml'
         assert c.get(path).status_code == 503
         assert c.get('/epicentr/feeds/' + 'x' * 43 + '.xml').status_code == 404
-        attributes = [
-            dict(code='brand', name='Бренд', source='brand', options={'Fixture': 'fixturecode'}),
-            dict(code='country_of_origin', name='Країна', source='Країна', options={'Україна': 'ukr'}),
-            dict(code='123', name='Колір', source='Color', options={'Black': 'blackcode'}),
-        ]
-        response = c.post('/epicentr', headers=credentials, data=dict(
-            options, action='map', source_category='17', category_code='3343', category_name='Куртки',
-            attribute_set_code='6406', attribute_set_name='Верхній одяг', attributes=json.dumps(attributes),
-        ))
-        assert response.status_code == 303
+        def translation(title):
+            return [{'title': title, 'languageCode': 'ukr'}]
+
+        dictionary = {
+            'categories': [
+                {'code': '3343', 'hasChild': False, 'translations': translation('17'),
+                 'attributeSets': [{'code': '6406'}]},
+                {'code': '9999', 'hasChild': True, 'translations': translation('17'),
+                 'attributeSets': [{'code': '6406'}]},
+            ],
+            'attribute-sets': [
+                {'code': '6406', 'translations': translation('Верхній одяг'), 'attributes': [
+                    {'code': 'brand', 'translations': translation('Бренд'), 'type': 'select'},
+                    {'code': 'country_of_origin', 'translations': translation('Країна-виробник'),
+                     'type': 'select'},
+                    {'code': '123', 'translations': translation('Color'), 'type': 'select',
+                     'isRequired': True},
+                ]},
+            ],
+            'attribute-sets/6406/attributes/brand/options': [
+                {'code': 'fixturecode', 'translations': translation('Fixture')},
+            ],
+            'attribute-sets/6406/attributes/country_of_origin/options': [
+                {'code': 'ukr', 'translations': translation('Україна')},
+            ],
+            'attribute-sets/6406/attributes/123/options': [
+                {'code': 'blackcode', 'translations': translation('black')},
+            ],
+        }
+        with patch.dict(os.environ, {'EPICENTR_API_TOKEN': 'fixture'}), patch(
+            'epicentr_pim.pages', side_effect=lambda token, path, **filters: dictionary[path],
+        ):
+            result = epicentr_pim.update_categories(factory)
+            assert result[0]['mapped'] == 1
+        assert c.get(workspace, headers=credentials).status_code == 200
         model_response = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(
             refusal=None, content=json.dumps({'title': 'Куртка жіноча ' + 'чорна ' * 30,
                                                'description': '<p>Флісова підкладка &amp; дві кишені</p>'}),

@@ -9,6 +9,7 @@ import publish_queue
 import olx_maintenance
 import prom_supplier_feeds
 import epicentr
+import epicentr_pim
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +30,7 @@ def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed)
             ('maintenance',lambda:olx_maintenance.run_due(factory)),
             ('reconciliation',lambda:publish_queue.reconcile_due(factory)),
             ('prom_feeds',lambda:prom_supplier_feeds.run_pending(factory)),
+            ('epicentr_categories',lambda:epicentr_pim.update_categories(factory)),
             ('epicentr_feeds',lambda:epicentr.run_pending(factory)),
         )
         for name, task in tasks:

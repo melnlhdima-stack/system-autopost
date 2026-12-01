@@ -89,15 +89,24 @@ def product_params(row):
         values['brand'] = clean(row['brand'])
     params = []
     for rule in row['mappings']:
-        value = values.get(normalized_category(rule['source']), '')
+        candidates = {values.get(normalized_category(name), '') for name in rule.get('sources', [rule['source']])}
+        candidates.discard('')
+        value = next(iter(candidates)) if len(candidates) == 1 else ''
         options = rule.get('options')
-        code = options.get(value) if options else None
-        invalid_number = rule.get('type') == 'number' and not re.fullmatch(r'[0-9]+(?:\.[0-9]+)?', value)
-        if not value or (options and not code) or invalid_number:
+        if 'official_options' in rule:
+            code = rule['official_options'].get(normalized_category(value))
+            missing_option = not code
+        else:
+            code = options.get(value) if options else None
+            missing_option = bool(options and not code)
+        kind = rule.get('type', 'text')
+        pattern = r'[0-9]+' if kind == 'integer' else r'[0-9]+(?:\.[0-9]+)?'
+        invalid_number = kind in ('integer', 'number') and not re.fullmatch(pattern, value)
+        if not value or missing_option or invalid_number:
             if rule.get('required', True):
                 return None
             continue
-        params.append((rule['code'], clean(rule['name']), value, code, rule.get('type', 'text')))
+        params.append((rule['code'], clean(rule['name']), value, code, kind))
     return params
 
 
