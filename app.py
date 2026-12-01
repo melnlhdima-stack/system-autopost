@@ -947,7 +947,7 @@ def bulk_edit_products():
     }))
 
 
-def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20):
+def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20, destination=None):
     # Admin-only public HTTPS sources; pin the resolved public IP to prevent DNS rebinding.
     import ipaddress, http.client, ssl
     u = urlsplit(url)
@@ -968,6 +968,15 @@ def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20):
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError('Джерело повернуло HTTP '+str(response.status)+' (редиректи не підтримуються).')
+        if destination is not None:
+            size = 0
+            while chunk := response.read(min(1024 * 1024, max_bytes - size + 1)):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise ValueError('Файл перевищує дозволений розмір.')
+                destination.write(chunk)
+            destination.seek(0)
+            return destination
         data = response.read(max_bytes + 1)
         if len(data) > max_bytes:
             raise ValueError('Файл перевищує дозволений розмір.')
@@ -976,18 +985,43 @@ def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20):
         conn.close()
 
 
+def download_supplier_feed(url):
+    from tempfile import TemporaryFile
+    destination = TemporaryFile()
+    try:
+        return download_feed(url, max_bytes=128 * 1024 * 1024, destination=destination)
+    except BaseException:
+        destination.close()
+        raise
+
+
 def parse_feed(data, supplier):
+    from io import BytesIO
     from defusedxml import ElementTree as ET
-    root = ET.fromstring(data)
-    for node in root.iter():
-        node.tag = node.tag.rsplit('}',1)[-1]
-    categories = {n.get('id'): (n.text or '').strip() for n in root.findall('.//categories/category')}
-    offers = root.findall('.//offers/offer')
-    if not offers or len(offers)>30000:
-        raise ValueError('Очікується YML/XML з 1–30000 offer.')
+
+    source = BytesIO(data) if isinstance(data, bytes) else data
+    categories = {}
     result = []
     seen = set()
-    for o in offers:
+    stack = []
+    for event, o in ET.iterparse(source, events=('start', 'end')):
+        if event == 'start':
+            o.tag = o.tag.rsplit('}', 1)[-1]
+            stack.append(o)
+            continue
+        stack.pop()
+        parent = stack[-1] if stack else None
+        if parent is None:
+            continue
+        if o.tag == 'category' and parent.tag == 'categories':
+            categories[o.get('id')] = (o.text or '').strip()
+            parent.remove(o)
+            continue
+        if o.tag != 'offer' or parent.tag != 'offers':
+            continue
+        if len(result) == 30000:
+            raise ValueError('Очікується YML/XML з 1–30000 offer.')
+        parent.remove(o)
         def val(*keys):
             return next((o.findtext(k).strip() for k in keys if o.findtext(k) and o.findtext(k).strip()), '')
         eid = (o.get('id') or '').strip()
@@ -1012,14 +1046,16 @@ def parse_feed(data, supplier):
         if available is None and qty is not None and qty>0: available=True
         images = [(n.text or '').strip() for n in o.findall('picture') if (n.text or '').strip().startswith(('https://','http://'))]
         attrs = {n.get('name'): (n.text or '').strip() for n in o.findall('param') if n.get('name')}
-        result.append((supplier['id'],eid,val('vendorCode','sku'),title,val('description_ua','description'),categories.get(val('categoryId'),val('categoryId')),val('vendor','brand'),price,sale.quantize(Decimal('.01'),rounding=ROUND_HALF_UP),'UAH',qty,available,Json(images),Json(attrs),val('url')))
-    return result
+        result.append((supplier['id'],eid,val('vendorCode','sku','article'),title,val('description_ua','description'),val('categoryId'),val('vendor','brand'),price,sale.quantize(Decimal('.01'),rounding=ROUND_HALF_UP),'UAH',qty,available,Json(images),Json(attrs),val('url')))
+    if not result:
+        raise ValueError('Очікується YML/XML з 1–30000 offer.')
+    return [row[:5] + (categories.get(row[5], row[5]),) + row[6:] for row in result]
 
 
 @app.post('/suppliers/<int:sid>/sync')
 def sync_supplier(sid):
     try:
-        result = supplier_sync.sync_one(get_db, download_feed, parse_feed, sid)
+        result = supplier_sync.sync_one(get_db, download_supplier_feed, parse_feed, sid)
         if result['status'] == 'busy':
             flash('Імпорт цього постачальника вже виконується.', 'error')
         else:

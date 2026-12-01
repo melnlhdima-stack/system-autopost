@@ -3,7 +3,7 @@ import json
 import os
 from contextlib import closing
 import logging
-from app import get_db, download_feed, parse_feed
+from app import get_db, download_supplier_feed, parse_feed
 import supplier_sync
 import publish_queue
 import olx_maintenance
@@ -11,7 +11,7 @@ import prom_supplier_feeds
 
 logger = logging.getLogger(__name__)
 
-def run_cycle(factory=get_db, download=download_feed, parse=parse_feed):
+def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed):
     if os.getenv('AUTOPOST_SCHEDULER_ENABLED') != '1':
         return {'status':'disabled'}
     # Session-level lock shared by cron invocations; connection close releases it.
