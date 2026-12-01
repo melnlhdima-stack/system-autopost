@@ -121,7 +121,8 @@ def run_due(get_db, download, parse, *, limit=5):
         prom_only = os.getenv('SUPPLIER_AUTO_SYNC_PROM_ONLY') == '1'
         scope = (" AND (EXISTS (SELECT 1 FROM autopost_ai.prom_supplier_feeds f "
                  "WHERE f.supplier_id=s.id) OR EXISTS (SELECT 1 FROM autopost_ai.rozetka_feeds r "
-                 "WHERE r.supplier_id=s.id))") if prom_only else ""
+                 "WHERE r.supplier_id=s.id) OR EXISTS (SELECT 1 FROM autopost_ai.epicentr_feeds e "
+                 "WHERE e.supplier_id=s.id))") if prom_only else ""
         cur.execute("SELECT id FROM public.suppliers s WHERE " + DUE + scope +
                     " ORDER BY last_sync_at NULLS FIRST,id LIMIT %s", (limit,))
         ids = [row[0] for row in cur.fetchall()]

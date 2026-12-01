@@ -598,6 +598,59 @@ def main():
         updated = fromstring(c.get(xml_path).data).find('.//offer')
         assert updated.get('id') == offer.get('id')
         assert updated.get('available') == 'false' and updated.findtext('stock_quantity') == '0'
+    import epicentr
+    with patch.object(app, 'get_db', side_effect=factory):
+        c = client()
+        workspace = f'/epicentr?supplier_id={sid}'
+        assert c.get(workspace).status_code == 401
+        assert c.get(workspace, headers=credentials).status_code == 200
+        assert c.post('/epicentr', headers=credentials,
+                      data=dict(options, action='enable')).status_code == 303
+        with closing(factory()) as conn, conn, conn.cursor() as cur:
+            cur.execute('SELECT token FROM autopost_ai.epicentr_feeds WHERE supplier_id=%s', (sid,))
+            token = cur.fetchone()[0]
+            cur.execute("""UPDATE public.products
+                SET attributes=attributes || '{"Країна":"Україна"}'::jsonb
+                WHERE supplier_id=%s AND category='17'""", (sid,))
+        path = f'/epicentr/feeds/{token}.xml'
+        assert c.get(path).status_code == 503
+        assert c.get('/epicentr/feeds/' + 'x' * 43 + '.xml').status_code == 404
+        attributes = [
+            dict(code='brand', name='Бренд', source='brand', options={'Fixture': 'fixturecode'}),
+            dict(code='country_of_origin', name='Країна', source='Країна', options={'Україна': 'ukr'}),
+            dict(code='123', name='Колір', source='Color', options={'Black': 'blackcode'}),
+        ]
+        response = c.post('/epicentr', headers=credentials, data=dict(
+            options, action='map', source_category='17', category_code='3343', category_name='Куртки',
+            attribute_set_code='6406', attribute_set_name='Верхній одяг', attributes=json.dumps(attributes),
+        ))
+        assert response.status_code == 303
+        model_response = SimpleNamespace(choices=[SimpleNamespace(finish_reason='stop', message=SimpleNamespace(
+            refusal=None, content=json.dumps({'title': 'Куртка жіноча ' + 'чорна ' * 30,
+                                               'description': '<p>Флісова підкладка &amp; дві кишені</p>'}),
+        ))])
+        create = AsyncMock(return_value=model_response)
+        fake_client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+        class EpicentrClient:
+            async def __aenter__(self):
+                return fake_client
+            async def __aexit__(self, *exc):
+                pass
+        with patch('epicentr.AsyncOpenAI', return_value=EpicentrClient()):
+            result = epicentr.run_pending(factory)
+            assert result == [dict(status='success', enriched=1, failed=0)]
+            assert epicentr.run_pending(factory) == []
+        assert create.await_count == 1
+        response = c.get(path)
+        assert response.status_code == 200 and b'<![CDATA[' in response.data
+        offer = fromstring(response.data).find('./offers/offer')
+        assert offer.get('id').startswith('SAP') and offer.get('available') == 'false'
+        assert offer.find('category').get('code') == '3343'
+        assert offer.find('attribute_set').get('code') == '6406'
+        assert len(offer.findtext('name')) <= 150 and offer.find('name').get('lang') == 'ua'
+        assert offer.find("param[@paramcode='123']").get('valuecode') == 'blackcode'
+        assert '<p>Флісова підкладка &amp; дві кишені</p>' == offer.findtext('description')
+    print('Epicentr XML integration passed: category, AI content, attribute codes and availability')
     print('ROZETKA XML integration passed: mapping and stock updates')
     print('Prom XML integration passed: authentication, supplier filtering, product download and stock')
     print('Scheduler integration passed: disabled, bounded execution, overlap guard')
