@@ -1,0 +1,24 @@
+<h1>Агент продажів Prom.ua</h1>
+<p><a href="{{ url_for('prom_multi.stores') }}">До магазинів Prom.ua</a></p>
+{% if unavailable %}
+<p class="error">Журнал агента тимчасово недоступний.</p>
+{% else %}
+<div class="card scroll">
+    <table>
+        <thead><tr><th>Магазин</th><th>Оброблені діалоги</th><th>Діалоги з підтвердженою заявкою</th><th>Потребують звірки з SalesDrive</th><th>Остання активність</th></tr></thead>
+        <tbody>
+        {% for row in rows %}
+        <tr><td>{{ row.name }}</td><td>{{ row.dialogs }}</td><td>{{ row.orders }}</td><td>{{ row.review }}</td><td>{{ row.updated_at or '—' }}</td></tr>
+        {% else %}
+        <tr><td colspan="5">Підключіть магазин у розділі «Магазини Prom.ua».</td></tr>
+        {% endfor %}
+        </tbody>
+    </table>
+</div>
+{% endif %}
+{% if review %}
+<section class="card">
+    <h2>Заявки для звірки</h2>
+    <ul>{% for item in review %}<li>{{ item.name }} · <code>{{ item.crm_external_id }}</code> · {{ item.updated_at }}</li>{% endfor %}</ul>
+</section>
+{% endif %}

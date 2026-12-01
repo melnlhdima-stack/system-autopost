@@ -87,7 +87,7 @@ def apply_migrations(conn, staging):
         cur.execute("SET LOCAL statement_timeout = '10s'")
         check_catalog(cur, staging)
     conn.rollback()
-    filenames = ['002_ai_analysis_usage.sql', '003_olx_connections.sql', '004_olx_publish_jobs.sql', '005_olx_maintenance.sql', '006_prom_ai_enrichment.sql', '007_prom_supplier_feeds.sql', '008_prom_feed_prices.sql', '009_prom_photo_frames.sql', '010_rozetka_feeds.sql', '011_rozetka_category_directory.sql', '012_epicentr_feeds.sql', '013_prom_multistore.sql']
+    filenames = ['002_ai_analysis_usage.sql', '003_olx_connections.sql', '004_olx_publish_jobs.sql', '005_olx_maintenance.sql', '006_prom_ai_enrichment.sql', '007_prom_supplier_feeds.sql', '008_prom_feed_prices.sql', '009_prom_photo_frames.sql', '010_rozetka_feeds.sql', '011_rozetka_category_directory.sql', '012_epicentr_feeds.sql', '013_prom_multistore.sql', '014_prom_sales_agent.sql']
     if staging:
         filenames.insert(0, '001_manual_catalog_products.sql')
     for filename in filenames:

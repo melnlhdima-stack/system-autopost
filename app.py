@@ -1123,6 +1123,27 @@ def sync_supplier(sid):
     return redirect(url_for('suppliers'))
 
 
+@app.get('/prom/sales-agent')
+def prom_sales_dashboard():
+    rows, review, unavailable = [], [], False
+    try:
+        with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT s.name, COUNT(a.room_ident) AS dialogs,
+                COUNT(*) FILTER (WHERE a.order_status='created') AS orders,
+                COUNT(*) FILTER (WHERE a.order_status IN ('sending','review')) AS review,
+                MAX(a.updated_at) AS updated_at
+                FROM autopost_ai.stores s LEFT JOIN autopost_ai.prom_sales_rooms a ON a.store_id=s.id
+                GROUP BY s.id,s.name ORDER BY s.name""")
+            rows = cur.fetchall()
+            cur.execute("""SELECT s.name, a.crm_external_id, a.updated_at
+                FROM autopost_ai.prom_sales_rooms a JOIN autopost_ai.stores s ON s.id=a.store_id
+                WHERE a.order_status IN ('sending','review') ORDER BY a.updated_at DESC LIMIT 50""")
+            review = cur.fetchall()
+    except (psycopg2.Error, RuntimeError):
+        unavailable = True
+    return render_template('index.html', page='prom-sales-agent', rows=rows, review=review, unavailable=unavailable)
+
+
 epicentr_views.register(app, lambda: get_db())
 prom_multi_views.register(app, lambda: get_db())
 olx_screenshots.register(app, lambda: get_db())
