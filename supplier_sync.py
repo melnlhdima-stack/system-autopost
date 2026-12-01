@@ -1,5 +1,6 @@
 """Transactional supplier feed synchronization. Never deletes or publishes products."""
 from contextlib import closing
+import rozetka as rozetka_feed
 import logging
 import os
 from pricing import price_for
@@ -78,6 +79,7 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
             cur.execute("SELECT full_snapshot FROM autopost_ai.rozetka_feeds WHERE supplier_id=%s", (sid,))
             rozetka = cur.fetchone()
             if rozetka:
+                rozetka_feed.auto_map_categories(cur, sid)
                 execute_batch(cur, """INSERT INTO autopost_ai.rozetka_stock (supplier_id,external_id,quantity)
                     VALUES (%s,%s,%s) ON CONFLICT (supplier_id,external_id)
                     DO UPDATE SET quantity=EXCLUDED.quantity""",

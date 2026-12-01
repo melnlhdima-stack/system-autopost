@@ -584,7 +584,8 @@ def main():
         xml_path = f'/rozetka/feeds/{rozetka_token}.xml'
         assert c.get(xml_path).status_code == 503
         assert c.post('/rozetka', headers=credentials, data=dict(
-            options, action='map', source_category='17', rozetka_id='391', category_name='Куртки',
+            options, action='directory',
+            directory=(io.BytesIO(b'id\tname\n391\t17\n'), 'categories.tsv'),
         )).status_code == 303
         root = fromstring(c.get(xml_path).data)
         assert root.find('.//category').get('rz_id') == '391'
