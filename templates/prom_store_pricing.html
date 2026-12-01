@@ -1,0 +1,68 @@
+{% macro scope(store_id, supplier_id, require_store=false) %}
+<label>Магазин<select name="store_id" {% if require_store %}required{% endif %}>
+    <option value="">{{ 'Оберіть магазин' if require_store else 'Усі магазини' }}</option>
+    {% for store in stores %}<option value="{{ store.id }}" {% if store.id == store_id %}selected{% endif %}>{{ store.name }}</option>{% endfor %}
+</select></label>
+<label>Постачальник<select name="supplier_id">
+    <option value="">{{ 'Без постачальника' if require_store else 'Усі постачальники' }}</option>
+    {% for supplier in suppliers %}<option value="{{ supplier.id }}" {% if supplier.id == supplier_id %}selected{% endif %}>{{ supplier.name }}</option>{% endfor %}
+</select></label>
+{% endmacro %}
+
+{% macro rule_editor(rule) %}
+<form method="post" class="fields">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if rule %}<input type="hidden" name="id" value="{{ rule.id }}">{% endif %}
+    {{ scope(rule.store_id if rule else none, rule.supplier_id if rule else none) }}
+    <label>Закупівля від, грн<input name="min_price" type="number" min="0" step="0.01" value="{{ rule.min_price if rule else 0 }}" required></label>
+    <label>Закупівля до, грн включно<input name="max_price" type="number" min="0" step="0.01" value="{{ rule.max_price if rule and rule.max_price is not none else '' }}" placeholder="Без обмеження"></label>
+    <label>Режим<select name="mode">
+        <option value="fixed_net">Фіксована чиста маржа, грн</option>
+        <option value="percent" {% if rule and rule.mode == 'percent' %}selected{% endif %}>Відсоткова націнка, %</option>
+    </select></label>
+    <label>Маржа чи націнка<input name="margin" type="number" min="0" step="0.01" value="{{ rule.margin if rule else 0 }}" required></label>
+    <label>Комісія Prom.ua, %<input name="commission_percent" type="number" min="0" max="99.99" step="0.01" value="{{ rule.commission_percent if rule else 0 }}" required></label>
+    <label>Фіксовані витрати, грн<input name="fixed_overhead" type="number" min="0" step="0.01" value="{{ rule.fixed_overhead if rule else 0 }}" required></label>
+    <label>Округлення вгору<select name="round_to">
+        {% for step in ['0.01', '1.00', '5.00'] %}<option value="{{ step }}" {% if rule and rule.round_to|string == step %}selected{% endif %}>{{ step }} грн</option>{% endfor %}
+    </select></label>
+    <p><button>Зберегти діапазон</button></p>
+</form>
+{% endmacro %}
+
+<h1>Націнки магазинів Prom.ua</h1>
+<p><a href="{{ url_for('prom_multi.stores') }}">До магазинів</a></p>
+{% for type, message in get_flashed_messages(with_categories=true) %}
+<p class="{{ 'status' if type == 'ok' else 'error' }}">{{ message }}</p>
+{% endfor %}
+<section class="card">
+    <h2>Калькулятор ціни</h2>
+    <form method="post" class="fields">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="preview">
+        {{ scope(request.form.get('store_id', 0)|int, request.form.get('supplier_id', 0)|int, true) }}
+        <label>Закупівельна ціна, грн<input name="cost" type="number" min="0.01" step="0.01" required value="{{ request.form.get('cost', '') }}"></label>
+        <p><button>Розрахувати</button></p>
+    </form>
+    {% if preview is not none %}<p class="status">Ціна продажу: {{ preview }} грн</p>{% endif %}
+</section>
+<section class="card">
+    <h2>Правила націнки</h2>
+    <p>Пріоритет: магазин і постачальник → постачальник → магазин → базове правило.</p>
+    <details open><summary>Новий діапазон</summary>{{ rule_editor(none) }}</details>
+    {% for rule in rules %}
+    <details>
+        <summary>{{ rule.min_price }}–{{ rule.max_price if rule.max_price is not none else '∞' }} грн · {{ 'Чиста маржа' if rule.mode == 'fixed_net' else 'Відсоткова націнка' }}{% for store in stores if store.id == rule.store_id %} · {{ store.name }}{% endfor %}{% for supplier in suppliers if supplier.id == rule.supplier_id %} · {{ supplier.name }}{% endfor %}</summary>
+        {{ rule_editor(rule) }}
+    </details>
+    {% endfor %}
+</section>
+<section class="card">
+    <h2>Ціни підключених товарів</h2>
+    <p>Ручні ціни пропускаються. Нові розраховані ціни опублікованих товарів передасть планувальник.</p>
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="recalculate">
+        <button>Масово перерахувати</button>
+    </form>
+</section>

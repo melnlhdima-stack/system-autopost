@@ -1,0 +1,76 @@
+{% set statuses = {'preparing':'Готується', 'draft':'Чернетка', 'queued':'У черзі', 'submitting':'Передається до Prom.ua', 'importing':'Імпортується', 'verifying':'Перевіряється в Prom.ua', 'published':'Підтверджено в Prom.ua', 'review':'Потребує перевірки'} %}
+<h1>Картки товару для Prom.ua</h1>
+<p>{{ product.title }}{% if product.category %} · Підказка категорії: {{ product.category }}{% endif %}</p>
+<p><a href="{{ url_for('prom_multi.stores') }}">До магазинів</a> · <a href="{{ url_for('product_detail', product_id=product.id) }}">Товар у каталозі</a></p>
+{% for type, message in get_flashed_messages(with_categories=true) %}
+<p class="{{ 'status' if type == 'ok' else 'error' }}">{{ message }}</p>
+{% endfor %}
+{% for item in listings %}
+<section class="card">
+    <h2>{{ item.store_name }}</h2>
+    <p>{{ statuses[item.state] }} · Артикул {{ item.external_id }}{% if item.import_id %} · Імпорт №{{ item.import_id }}{% endif %}{% if item.remote_id %} · Товар Prom №{{ item.remote_id }}{% endif %}</p>
+    {% if not item.is_active %}<p class="notice">Магазин вимкнено.</p>{% endif %}
+    {% if item.last_error %}<p class="error">{{ item.last_error }}</p>{% endif %}
+    {% if item.photos %}
+    <div class="gallery">
+        {% for url in item.photos %}
+        <a href="{{ url }}" target="_blank" rel="noopener"><img src="{{ url }}" loading="lazy" referrerpolicy="no-referrer" alt="{{ 'Головне фото' if loop.first else 'Фото товару' }}"></a>
+        {% endfor %}
+    </div>
+    {% endif %}
+    {% if item.state == 'draft' and item.is_active %}
+    <div class="fields">
+        {% for suffix, language in [('', 'українською'), ('_ru', 'російською')] %}
+        <label class="wide">Назва {{ language }}<input form="confirm-cards" name="seo_title{{ suffix }}_{{ item.id }}" value="{{ item.card['seo_title' + suffix] }}" maxlength="150"></label>
+        <label class="wide">Ключові фрази {{ language }}<textarea form="confirm-cards" name="keywords{{ suffix }}_{{ item.id }}" maxlength="1024">{{ item.card['keywords' + suffix] }}</textarea></label>
+        <label class="wide">Опис {{ language }}<textarea form="confirm-cards" name="description_html{{ suffix }}_{{ item.id }}" maxlength="20000" rows="6">{{ item.card['description_html' + suffix] }}</textarea></label>
+        {% endfor %}
+        <label>Ціна, грн<input form="confirm-cards" name="price_{{ item.id }}" type="number" min="0.01" step="0.01" value="{{ item.price or '' }}"></label>
+        <label>ID категорії Prom.ua, якщо відомий<input form="confirm-cards" name="portal_category_id_{{ item.id }}" inputmode="numeric" maxlength="19" value="{{ item.portal_category_id or '' }}"></label>
+        <label class="check"><input form="confirm-cards" type="checkbox" name="manual_price_{{ item.id }}" value="yes" {% if item.manual_price %}checked{% endif %}> Зафіксувати ціну</label>
+        <label class="check"><input form="confirm-cards" type="checkbox" name="listing_id" value="{{ item.id }}" checked> Відправити в цей магазин</label>
+    </div>
+    {% elif item.state == 'review' and not item.card and item.is_active %}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="retry">
+        <input type="hidden" name="id" value="{{ item.id }}">
+        <button>Повторити підготовку</button>
+    </form>
+    {% elif item.card %}
+    <p>{{ item.card.seo_title }}{% if item.price %} · {{ item.price }} грн{% endif %}</p>
+    {% if item.state == 'review' and item.is_active %}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="verify">
+        <input type="hidden" name="id" value="{{ item.id }}">
+        <button>Перевірити товар у Prom.ua</button>
+    </form>
+    {% if not item.remote_id %}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="reopen">
+        <input type="hidden" name="id" value="{{ item.id }}">
+        <label class="check"><input type="checkbox" name="confirm" value="yes" required> Я перевірив, що товар відсутній у кабінеті Prom.ua</label>
+        <button>Повернути до чернеток</button>
+    </form>
+    {% endif %}
+    {% endif %}
+    {% endif %}
+    {% if item.events %}
+    <details>
+        <summary>Історія</summary>
+        <ul>{% for event in item.events %}<li>{{ event.time }} · {{ statuses[event.state] }}{% if event.message %} · {{ event.message }}{% endif %}</li>{% endfor %}</ul>
+    </details>
+    {% endif %}
+</section>
+{% endfor %}
+{% if listings|selectattr('is_active')|selectattr('state', 'equalto', 'draft')|list %}
+<form id="confirm-cards" class="card" method="post">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <label class="check"><input name="confirm" type="checkbox" value="yes" required> Підтверджую тексти, ціни, фото й відправлення вибраних карток у Prom.ua</label>
+    <p><button>Підтвердити публікацію</button></p>
+</form>
+{% else %}
+<p><a href="{{ url_for('prom_multi.cards', product_id=product.id) }}">Оновити статус</a></p>
+{% endif %}

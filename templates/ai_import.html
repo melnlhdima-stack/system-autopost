@@ -1,7 +1,9 @@
-<h1>AI-імпорт зі скриншотів</h1>
+<h1>{{ 'Швидке додавання зі скриншота · Prom.ua' if prom_quick else 'AI-імпорт зі скриншотів' }}</h1>
+{% if prom_quick and not prom_stores %}<p class="notice">Спочатку <a href="{{ url_for('prom_multi.stores') }}">додайте активний магазин Prom.ua</a>.</p>{% endif %}
 <p>Додайте до {{ screenshot_limit }} скриншотів одного товару. AI заповнить чернетку, яку можна відредагувати перед збереженням.</p>
 <p id="ai-usage" class="muted" role="status" data-url="{{ url_for('ai_daily_usage') }}"></p>
 <form id="screenshot-form" class="card" method="post" action="{{ url_for('ai_analyze') }}" enctype="multipart/form-data">
+    {% if prom_quick %}<input type="hidden" name="prom" value="yes">{% endif %}
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <div class="drop-zone" id="screenshot-drop">
         <label for="screenshots">Вибрати скриншоти</label>
@@ -48,14 +50,24 @@
         {% endfor %}
         <label class="wide">Опис українською<textarea name="description" maxlength="20000" rows="5"></textarea></label>
     </div>
+    {% if prom_quick %}
+    <input type="hidden" name="prom" value="yes">
+    <fieldset>
+        <legend>Підготувати картки для магазинів</legend>
+        {% for store in prom_stores %}
+        <label class="check"><input type="checkbox" name="store_id" value="{{ store.id }}"> {{ store.name }}</label>
+        {% endfor %}
+    </fieldset>
+    <label>HTTPS-посилання на чисті фото<textarea name="photo_urls" rows="3" placeholder="Одне посилання на рядок"></textarea></label>
+    {% endif %}
     <h3>Фотографії товару</h3>
     <p class="muted">Додайте до {{ photo_limit }} окремих фотографій. Після збереження вони будуть доступні за прямими посиланнями. Скриншоти для аналізу сюди не потраплять.</p>
     <label for="product-files">Вибрати фотографії</label>
     <input id="product-files" type="file" accept="image/jpeg,image/png,image/webp" multiple>
     <div id="photo-previews" class="gallery"></div>
     <p id="photo-status" role="status" aria-live="polite"></p>
-    <label class="check"><input type="checkbox" name="confirm" value="yes" required> Підтверджую збереження товару в каталозі</label>
-    <p><button id="save-draft">Зберегти товар</button></p>
+    <label class="check"><input type="checkbox" name="confirm" value="yes" required> {{ 'Зберегти товар і підготувати картки до перегляду' if prom_quick else 'Підтверджую збереження товару в каталозі' }}</label>
+    <p><button id="save-draft" {% if prom_quick and not prom_stores %}disabled{% endif %}>{{ "Зберегти й підготувати картки" if prom_quick else "Зберегти товар" }}</button></p>
     <p id="save-status" role="status" aria-live="polite"></p>
 </form>
 <noscript><p class="error">Для AI-імпорту потрібен JavaScript.</p></noscript>

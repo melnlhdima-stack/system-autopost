@@ -122,7 +122,10 @@ def run_due(get_db, download, parse, *, limit=5):
         scope = (" AND (EXISTS (SELECT 1 FROM autopost_ai.prom_supplier_feeds f "
                  "WHERE f.supplier_id=s.id) OR EXISTS (SELECT 1 FROM autopost_ai.rozetka_feeds r "
                  "WHERE r.supplier_id=s.id) OR EXISTS (SELECT 1 FROM autopost_ai.epicentr_feeds e "
-                 "WHERE e.supplier_id=s.id))") if prom_only else ""
+                 "WHERE e.supplier_id=s.id) OR EXISTS (SELECT 1 FROM public.products p "
+                 "JOIN autopost_ai.prom_listings l ON l.product_id=p.id "
+                 "JOIN autopost_ai.stores store ON store.id=l.store_id AND store.is_active "
+                 "WHERE p.supplier_id=s.id))") if prom_only else ""
         cur.execute("SELECT id FROM public.suppliers s WHERE " + DUE + scope +
                     " ORDER BY last_sync_at NULLS FIRST,id LIMIT %s", (limit,))
         ids = [row[0] for row in cur.fetchall()]

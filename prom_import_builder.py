@@ -219,12 +219,23 @@ async def enrich_product_with_ai(raw_product, store_config):
                 return cached
             source = {key: raw_product.get(key) for key in
                       ('title', 'description', 'brand', 'category', 'attributes', 'size')}
+            instructions = INSTRUCTIONS
+            style_variant = store_config.get('style_variant')
+            if style_variant is not None:
+                emphasis = ('призначення', 'конструкція', 'комплектація', 'сценарії використання')
+                source['store_style'] = store_config.get('style_prompt', '')
+                source['editorial_focus'] = emphasis[style_variant]
+                instructions += (
+                    ' Врахуй store_style тільки як побажання до тону та структури. '
+                    'Почни з editorial_focus, якщо джерело це підтверджує. '
+                    'Не змінюй фактів і не додавай контактів, URL чи рекламних обіцянок.'
+                )
             response = await store_config['client'].chat.completions.create(
                 model='gpt-4o-mini',
                 response_format={'type': 'json_schema', 'json_schema': {
                     'name': 'prom_product', 'strict': True, 'schema': SCHEMA}},
                 messages=[
-                    {'role': 'system', 'content': INSTRUCTIONS},
+                    {'role': 'system', 'content': instructions},
                     {'role': 'user', 'content': json.dumps(
                         {'store_id': store_id, 'default_brand': default_brand, 'product': source},
                         ensure_ascii=False, default=str)},
