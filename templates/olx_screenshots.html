@@ -1,0 +1,71 @@
+<h1>Скриншоти для OLX</h1>
+<p>Завантажте до {{ batch_limit }} скриншотів. За замовчуванням один файл створює один товар. Скриншоти того самого товару можна об’єднати до розпізнавання.</p>
+<p><a href="{{ url_for('ai_draft') }}">Імпорт одного товару в каталог</a> · <a href="{{ url_for('operations.workspace', section='queue') }}">Черга OLX</a></p>
+{% if not accounts %}<p class="notice">Для відправлення в OLX <a href="{{ url_for('operations.workspace', section='accounts') }}">підключіть активний акаунт</a>. Розпізнавання доступне вже зараз.</p>{% endif %}
+<form id="olx-batch" class="card" data-analyze="{{ url_for('ai_analyze') }}" data-save="{{ url_for('ai_save') }}"
+      data-categories="{{ url_for('olx_screenshots.categories') }}" data-batch-limit="{{ batch_limit }}"
+      data-group-limit="{{ screenshot_limit }}" data-photo-limit="{{ photo_limit }}">
+    <input name="csrf" type="hidden" value="{{ csrf }}">
+    <div class="fields">
+        <label class="wide">Скриншоти<input id="olx-files" type="file" multiple accept="image/jpeg,image/png,image/webp"></label>
+        <label class="wide check"><input name="supplier_prices" type="checkbox" value="yes"> Ціни на скриншотах є моїми закупівельними</label>
+        <label class="wide check"><input name="screenshots_are_photos" type="checkbox" value="yes"> Використати скриншоти як фото, якщо на них лише товар</label>
+        <label>Націнка на товар, грн<input name="markup_uah" type="number" min="0" max="99999999.99" step="0.01" value="0" required></label>
+        <label>OLX-акаунт<select name="olx_account_id" required>
+            <option value="">Оберіть акаунт</option>
+            {% for account in accounts %}<option value="{{ account.id }}">{{ account.name }}</option>{% endfor %}
+        </select></label>
+        <div class="wide">
+            <label>Спільний ID кінцевої категорії OLX<input name="olx_category_id" inputmode="numeric"></label>
+            <p class="form-actions"><button type="button" class="secondary" id="olx-category-root">Вибрати зі списку OLX</button> <span id="olx-category-name" role="status"></span></p>
+            <div class="form-actions" id="olx-category-choices"></div>
+        </div>
+        <label>ID міста OLX<input name="city_id" inputmode="numeric" maxlength="19" required></label>
+        <label>ID району OLX, якщо потрібен<input name="district_id" inputmode="numeric" maxlength="19"></label>
+        <label>Ім’я контакту<input name="contact_name" maxlength="100" required></label>
+        <label>Телефон<input name="phone" type="tel" maxlength="30" required></label>
+        <details class="wide"><summary>Спільні атрибути категорії</summary>
+            <label>Атрибути OLX у JSON<textarea name="olx_attributes" rows="3">[]</textarea></label>
+            <p class="muted">Відомі характеристики підставляються автоматично. За потреби можна додати коди обов’язкових атрибутів категорії.</p>
+        </details>
+    </div>
+    <p class="form-actions">
+        <button id="olx-analyze-all" type="button" disabled>Розпізнати пакет</button>
+        <button id="olx-stock-all" type="button" class="secondary" disabled>Позначити розпізнані товари в наявності</button>
+    </p>
+    <label class="check"><input name="confirm" type="checkbox" value="yes" required> Підтверджую вміст вибраних оголошень, наявність товарів і право продажу</label>
+    <p><button id="olx-queue-all" type="submit" disabled>Додати вибрані в чергу OLX</button></p>
+</form>
+<p id="olx-batch-status" role="status" aria-live="polite"></p>
+<div id="olx-items"></div>
+<template id="olx-item-template">
+    <section class="card">
+        <h2 data-item-heading></h2>
+        <div class="form-actions">
+            <button type="button" class="secondary" data-merge>Об’єднати з попереднім</button>
+            <button type="button" class="secondary" data-remove>Прибрати товар</button>
+            <button type="button" class="secondary" data-retry hidden>Повторити платний аналіз</button>
+        </div>
+        <div data-screenshots class="gallery"></div>
+        <p data-status role="status"></p>
+        <fieldset data-review hidden>
+            <legend>Оголошення</legend>
+            <div class="fields">
+                <label class="wide check"><input name="selected" type="checkbox" checked> Включити в пакет публікацій</label>
+                <label class="wide">Назва<input name="title" maxlength="255"></label>
+                <label class="wide">Опис<textarea name="description" rows="4" maxlength="20000"></textarea></label>
+                <label>Закупівельна ціна, грн<input name="purchase_price" type="number" min="0.01" max="99999999.99" step="0.01"></label>
+                <label>Націнка для цього товару, грн<input name="markup_uah" type="number" min="0" max="99999999.99" step="0.01" placeholder="Спільна націнка"></label>
+                <p data-price class="status"></p>
+                <label class="check"><input name="available" type="checkbox" value="yes"> Товар у наявності</label>
+                <label class="wide">Інший ID категорії OLX<input name="olx_category_id" inputmode="numeric" maxlength="19" placeholder="Спільна категорія"></label>
+                <label>Чисті фото товару<input name="photos" type="file" accept="image/jpeg,image/png,image/webp" multiple></label>
+                <label>HTTPS-посилання на чисті фото<textarea name="photo_urls" rows="2" placeholder="Одне посилання на рядок"></textarea></label>
+                <details class="wide"><summary>Характеристики зі скриншота</summary><p class="product-description" data-facts></p>
+                    <label>Атрибути OLX лише для цього товару, JSON<textarea name="olx_attributes" rows="2" placeholder="Спільні атрибути"></textarea></label></details>
+            </div>
+        </fieldset>
+    </section>
+</template>
+<noscript><p class="error">Для обробки пакета потрібен JavaScript.</p></noscript>
+<script defer src="{{ url_for('static', filename='olx-screenshots.js') }}"></script>

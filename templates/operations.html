@@ -1,4 +1,5 @@
 <h1>{{ heading }}</h1>
+{% if section in ('queue', 'publications') %}<p><a class="btn" href="{{ url_for('olx_screenshots.workspace') }}">Додати зі скриншотів на OLX</a></p>{% endif %}
 <p class="muted">Локальний режим підготовки. Публікації та фонові завдання вимкнено за замовчуванням.</p>
 {% for category,message in get_flashed_messages(with_categories=true) %}<div class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</div>{% endfor %}
 {% if error %}<div class="error">{{ error }}</div>{% else %}

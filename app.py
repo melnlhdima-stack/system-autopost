@@ -14,6 +14,7 @@ import ai_import
 import ai_usage
 import operations
 import olx_auth
+import olx_screenshots
 import supplier_sync
 import prom_export
 import prom_photo_frames
@@ -739,9 +740,14 @@ def ai_analyze():
         return jsonify(error='Підтвердьте новий платний аналіз.'), 400
 
     fingerprint, images = ai_usage.screenshot_batch(images)
+    source_fingerprint = fingerprint
     prom_quick = request.form.get('prom') == 'yes'
+    olx_batch = not prom_quick and request.form.get('olx_batch') == 'yes'
+    supplier_prices = not prom_quick and request.form.get('olx_supplier_prices') == 'yes'
     if prom_quick:
         fingerprint = sha256(('prom:' + fingerprint).encode()).hexdigest()
+    elif supplier_prices:
+        fingerprint = sha256(('olx-supplier:' + fingerprint).encode()).hexdigest()
     model = os.getenv('PROM_VISION_MODEL', 'gpt-4o-mini') if prom_quick else os.getenv('OPENAI_MODEL', 'gpt-4.1-mini')
     try:
         limit = ai_usage.daily_limit()
@@ -758,7 +764,8 @@ def ai_analyze():
 
     state = reservation['state']
     if state == 'cached':
-        return jsonify(draft=reservation['draft'], cached=True, repeat_from=reservation['repeat_from'])
+        extra = {'analysis_token': olx_screenshots.analysis_token(source_fingerprint)} if olx_batch else {}
+        return jsonify(draft=reservation['draft'], cached=True, repeat_from=reservation['repeat_from'], **extra)
     if state == 'repeat_required':
         return jsonify(error='Попередній результат відсутній або застарів. Новий виклик потребує підтвердження.',
                        repeat_from=reservation['repeat_from']), 409
@@ -775,8 +782,8 @@ def ai_analyze():
     attempt_id = reservation['id']
     draft, failure = None, None
     try:
-        draft, usage = (ai_import.analyze_images(images, model, prom=True) if prom_quick
-                        else ai_import.analyze_images(images, model))
+        options = {'prom': True} if prom_quick else {'supplier_prices': True} if supplier_prices else {}
+        draft, usage = ai_import.analyze_images(images, model, **options)
     except ai_import.ImportErrorMessage as error:
         failure, usage = str(error), error.usage
     try:
@@ -787,7 +794,8 @@ def ai_analyze():
         return jsonify(error='Результат не вдалося підтвердити. Автоматичного повтору не буде.'), 503
     if failure:
         return jsonify(error=failure, repeat_from=str(attempt_id)), 422
-    return jsonify(draft=draft, cached=False, repeat_from=str(attempt_id))
+    extra = {'analysis_token': olx_screenshots.analysis_token(source_fingerprint)} if olx_batch else {}
+    return jsonify(draft=draft, cached=False, repeat_from=str(attempt_id), **extra)
 
 
 @app.get('/ai-import/usage')
@@ -804,16 +812,22 @@ def ai_daily_usage():
 @app.post('/ai-import/save')
 def ai_save():
     draft_id = request.form.get('draft_id', '')
-    if request.form.get('confirm') != 'yes' or not re.fullmatch(r'[a-f0-9]{32}', draft_id):
+    olx_batch = request.form.get('olx_batch') == 'yes'
+    prom_quick = request.form.get('prom') == 'yes'
+    if (request.form.get('confirm') != 'yes' or (olx_batch and prom_quick)
+            or (not olx_batch and not re.fullmatch(r'[a-f0-9]{32}', draft_id))):
         return jsonify(error='Підтвердьте збереження цієї чернетки.'), 400
 
     fields = product_form_values(unknown_availability=True)
     attributes = {}
-    prom_quick = request.form.get('prom') == 'yes'
     destination = 'prom_multi.cards' if prom_quick else 'product_detail'
     store_ids = []
     linked_photos = []
     try:
+        if olx_batch:
+            publication = olx_screenshots.prepare(request.form, fields)
+            draft_id = publication['draft_id']
+            linked_photos = olx_screenshots.photo_urls(request.form.get('photo_urls', ''))
         values = validate_product(fields, False)
         for name in (*ai_import.ATTRIBUTE_LABELS, 'source_title'):
             value = request.form.get(name, '').strip()
@@ -835,7 +849,7 @@ def ai_save():
                 raise ValueError('Оберіть від одного до десяти магазинів Prom.ua.')
             linked_photos = prom_store_jobs.parse_photo_urls(request.form.get('photo_urls', ''))
         files = request.files.getlist('photos')
-        if prom_quick and not (files or linked_photos):
+        if (prom_quick or olx_batch) and not (files or linked_photos):
             raise ValueError('Додайте чисті фото товару або HTTPS-посилання на них.')
         if len(files) + len(linked_photos) > ai_import.PHOTO_LIMIT:
             raise ValueError('Можна додати до шести фотографій.')
@@ -857,6 +871,8 @@ def ai_save():
                 cur.execute('SELECT id FROM public.products WHERE external_id = %s LIMIT 1', (external_id,))
                 existing = cur.fetchone()
                 if existing:
+                    if olx_batch:
+                        return jsonify(olx_screenshots.existing(cur, existing[0], publication))
                     return jsonify(url=url_for(destination, product_id=existing[0]))
                 if supplier_id is not None:
                     cur.execute('SELECT id FROM public.suppliers WHERE id = %s FOR KEY SHARE', (supplier_id,))
@@ -880,6 +896,8 @@ def ai_save():
                 product_id = cur.fetchone()[0]
                 if prom_quick:
                     prom_store_jobs.create_drafts(cur, product_id, store_ids)
+                if olx_batch:
+                    publication_id = olx_screenshots.enqueue(conn, product_id, publication)
             committing = True
             conn.commit()
     except (psycopg2.Error, RuntimeError, OSError, ValueError) as error:
@@ -893,7 +911,11 @@ def ai_save():
                 app.logger.warning('Unable to clean AI draft photos: %s', type(cleanup_error).__name__)
             if isinstance(error, (OSError, ValueError)):
                 error_message = 'Не вдалося завантажити фото. Перевірте сховище або повторіть спробу.'
+        if olx_batch and not committing and isinstance(error, ValueError):
+            error_message, error_status = str(error), 400
         return jsonify(error=error_message), error_status
+    if olx_batch:
+        return jsonify(publication_id=publication_id, url=url_for('operations.workspace', section='queue'))
     flash('Товар зі скриншотів збережено.', 'ok')
     return jsonify(url=url_for(destination, product_id=product_id))
 
@@ -1103,6 +1125,7 @@ def sync_supplier(sid):
 
 epicentr_views.register(app, lambda: get_db())
 prom_multi_views.register(app, lambda: get_db())
+olx_screenshots.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
 
