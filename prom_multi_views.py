@@ -8,6 +8,7 @@ from psycopg2.extras import Json, RealDictCursor
 
 from operations import positive_id
 from pricing import number
+import prom_bulk_discounts
 import prom_store_api as api
 import prom_store_jobs as jobs
 import prom_store_pricing as pricing
@@ -127,15 +128,21 @@ def register(app, get_db):
         try:
             with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
                 if request.method == 'POST':
-                    if request.form.get('action') == 'check':
+                    if request.form.get('action') == 'bulk_discount':
+                        count = prom_bulk_discounts.enqueue(cur, request.form)
+                        flash(f'Зміну знижок заплановано для {count} активних магазинів.', 'ok')
+                    elif request.form.get('action') == 'check':
                         message = check_store(cur, positive_id(request.form.get('id')))
                         flash(message, 'ok' if message == 'Підключено' else 'error')
                     else:
                         save_store(cur, request.form)
                         flash('Магазин збережено.', 'ok')
                     return redirect(url_for('.stores'), code=303)
-                cur.execute("""SELECT id,name,is_active,style_prompt,connection_status,checked_at
-                    FROM autopost_ai.stores ORDER BY name,id""")
+                cur.execute("""SELECT s.id,s.name,s.is_active,s.style_prompt,s.connection_status,s.checked_at,
+                        q.percent AS discount_percent,q.ends_on AS discount_end,q.state AS discount_state,
+                        q.processed AS discount_processed,q.last_error AS discount_error
+                    FROM autopost_ai.stores s LEFT JOIN autopost_ai.prom_bulk_discounts q ON q.store_id=s.id
+                    ORDER BY s.name,s.id""")
                 rows = cur.fetchall()
                 cur.execute("""SELECT p.id,p.title,MAX(l.id) AS latest,
                     string_agg(DISTINCT l.state, ', ') AS states
