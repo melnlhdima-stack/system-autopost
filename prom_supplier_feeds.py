@@ -7,6 +7,7 @@ import os
 from openai import AsyncOpenAI
 from psycopg2.extras import RealDictCursor
 
+import marketplace_pricing
 from prom_export import build_feed
 from prom_photo_frames import cover_source, revision
 from prom_import_builder import CONTENT_VERSION, PromContentError, enrich_product_with_ai
@@ -39,12 +40,12 @@ PRODUCTS = """
 
 def read_feed(get_db, token, cover_url=None):
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT photo_frame,photo_badges FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
+        cur.execute("SELECT supplier_id,photo_frame,photo_badges FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
         config = cur.fetchone()
         if not config:
             return None
         cur.execute(PRODUCTS + " AND f.token=%s AND c.payload IS NOT NULL AND price.sale_price>0 ORDER BY p.id", (token,))
-        products = cur.fetchall()
+        products = marketplace_pricing.apply(cur, 'prom', config['supplier_id'], cur.fetchall())
     if cover_url and config['photo_frame'] != 'off':
         for product in products:
             source = cover_source(product['images'])

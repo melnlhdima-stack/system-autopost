@@ -20,6 +20,9 @@ import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
 import rozetka
+import kasta
+import marketplace_pricing
+import marketplace_pricing_views
 import epicentr_views
 import prom_multi_views
 import prom_store_jobs
@@ -61,7 +64,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover', 'rozetka_feed', 'epicentr.feed', 'epicentr.stock_feed'):
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -285,7 +288,7 @@ def rozetka_feed(token):
             feed = cur.fetchone()
             if not feed:
                 abort(404)
-            cur.execute("""SELECT p.id,p.title,p.description,p.brand,p.sku,p.sale_price,p.images,p.attributes,
+            cur.execute("""SELECT p.id,p.title,p.description,p.brand,p.sku,p.sale_price,p.purchase_price,p.category,p.images,p.attributes,
                     c.id AS category_key,c.rozetka_id,c.name AS category_name,stock.quantity AS stock
                 FROM public.products p
                 JOIN autopost_ai.rozetka_categories c
@@ -294,7 +297,8 @@ def rozetka_feed(token):
                     ON stock.supplier_id=p.supplier_id AND stock.external_id=p.external_id
                 WHERE p.supplier_id=%s AND p.currency='UAH' AND p.sale_price>0
                     AND p.external_id NOT LIKE 'ai-%%' ORDER BY p.id""", (feed['supplier_id'],))
-            payload = rozetka.build_feed(cur.fetchall())
+            rows = marketplace_pricing.apply(cur, 'rozetka', feed['supplier_id'], cur.fetchall())
+            payload = rozetka.build_feed(rows)
     except (psycopg2.Error, RuntimeError, ValueError) as exc:
         app.logger.warning('ROZETKA feed failed: %s', type(exc).__name__)
         abort(503)
@@ -408,7 +412,7 @@ def prom_prices(supplier_id):
                 return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
             cur.execute(prom_supplier_feeds.PRODUCTS + ' AND f.supplier_id=%s ORDER BY p.id LIMIT 51 OFFSET %s',
                         (supplier_id, (page-1)*50))
-            rows = cur.fetchall()
+            rows = marketplace_pricing.apply(cur, 'prom', supplier_id, cur.fetchall())
             cur.execute("""SELECT p.id,p.title FROM public.products p
                 WHERE p.external_id LIKE 'ai-%%' AND p.currency='UAH'
                 AND NOT EXISTS (SELECT 1 FROM autopost_ai.prom_feed_products o
@@ -1158,6 +1162,8 @@ def prom_sales_dashboard():
 
 
 epicentr_views.register(app, lambda: get_db())
+kasta.register(app, lambda: get_db())
+marketplace_pricing_views.register(app, lambda: get_db())
 prom_multi_views.register(app, lambda: get_db())
 olx_screenshots.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())

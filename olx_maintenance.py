@@ -6,7 +6,7 @@ import os
 from psycopg2.extras import RealDictCursor
 import olx_api
 import olx_auth
-from publish_queue import BASE, positive, amount, remote_record, local_status
+from publish_queue import BASE, positive, amount, remote_record, local_status, apply_import_pricing
 
 log = logging.getLogger(__name__)
 
@@ -78,6 +78,7 @@ def execute(get_db,pid,cipher):
     try:
         with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""SELECT j.remote_id,j.external_id,b.account_id,p.available,p.sale_price,p.currency,
+                p.supplier_id,p.external_id AS product_external_id,p.purchase_price,p.category,p.title,
                 c.external_user_id,c.encrypted_tokens
                 FROM autopost_ai.olx_maintenance m
                 JOIN autopost_ai.olx_publish_jobs j ON j.publication_id=m.publication_id
@@ -104,7 +105,9 @@ def execute(get_db,pid,cipher):
             elif item['status']=='active' and row['available'] is True:
                 if row['currency']!='UAH':
                     raise ValueError('Unsupported currency')
-                price=amount(row['sale_price'])
+                price_row = dict(row, external_id=row.get('product_external_id'))
+                apply_import_pricing(cur, price_row)
+                price=amount(price_row['sale_price'])
                 current=item.get('price')
                 if not isinstance(current,dict) or current.get('currency')!='UAH':
                     raise ValueError('Unsupported current price')

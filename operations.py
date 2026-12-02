@@ -150,13 +150,21 @@ def register(app, get_db):
                             flash('Ціну в локальному каталозі оновлено.', 'ok')
                         else:
                             preview = dict(product=product, sale=sale, rule=rule)
-                    elif section == 'publications' and action == 'bulk_draft':
-                        ids = batch_ids(request.form.get('ids',''))
+                    elif section == 'publications' and action in ('bulk_draft', 'supplier_draft'):
+                        ids = batch_ids(' '.join(request.form.getlist('product_id')) if action == 'supplier_draft'
+                                        else request.form.get('ids',''))
                         aid = positive_id(request.form.get('account_id'))
                         category = str(positive_id(request.form.get('category_id')))
                         if request.form.get('confirm')!='yes':
                             raise ValueError('Підтвердьте спільну категорію для всіх товарів.')
-                        cur.execute('SELECT id FROM public.products WHERE id=ANY(%s) AND available IS TRUE AND currency=%s AND sale_price>0 ORDER BY id FOR UPDATE',(ids,'UAH'))
+                        supplier_filter = ''
+                        params = (ids, 'UAH')
+                        if action == 'supplier_draft':
+                            supplier_filter = " AND supplier_id=%s AND external_id NOT LIKE 'ai-%%'"
+                            params += (positive_id(request.form.get('supplier_id')),)
+                        cur.execute("SELECT id FROM public.products WHERE id=ANY(%s) AND available IS TRUE"
+                                    " AND currency=%s AND sale_price>0" + supplier_filter
+                                    + " ORDER BY id FOR UPDATE", params)
                         if [r['id'] for r in cur.fetchall()] != ids:
                             raise ValueError('Усі товари мають бути наявними та мати ціну в UAH.')
                         cur.execute('SELECT id FROM public.olx_accounts WHERE id=%s AND active FOR UPDATE',(aid,))
@@ -233,7 +241,27 @@ def register(app, get_db):
         except (psycopg2.Error, RuntimeError) as exc:
             app.logger.warning('Operations failure: %s', type(exc).__name__)
             error = 'Не вдалося прочитати або зберегти дані.'
-        return render_template('index.html', page='operations', section=section, heading=PAGES[section],
+        import_supplier = None
+        import_products = []
+        if section == 'publications' and not error:
+            try:
+                with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                    cur.execute("SELECT id,name FROM public.suppliers WHERE active AND source_type IN ('xml','yml') ORDER BY name,id")
+                    suppliers = cur.fetchall()
+                    if request.args.get('import_supplier'):
+                        sid = positive_id(request.args['import_supplier'])
+                        import_supplier = next((supplier for supplier in suppliers if supplier['id'] == sid), None)
+                        if import_supplier:
+                            cur.execute("""SELECT id,title,category,sale_price,purchase_price
+                                FROM public.products WHERE supplier_id=%s AND available IS TRUE
+                                AND currency='UAH' AND sale_price>0 AND external_id NOT LIKE 'ai-%%'
+                                ORDER BY id DESC LIMIT 500""", (sid,))
+                            from marketplace_pricing import apply
+                            import_products = apply(cur, 'olx', sid, cur.fetchall())
+            except (ValueError, psycopg2.Error, RuntimeError):
+                flash('Не вдалося завантажити товари постачальника.', 'error')
+        return render_template('index.html', page='operations', import_supplier=import_supplier,
+                               import_products=import_products, section=section, heading=PAGES[section],
                                rows=rows, accounts=accounts, products=products, suppliers=suppliers,
                                sync_history=sync_history, preview=preview, error=error, csrf=session['csrf'], oauth_ready=olx_auth.configured()), (503 if error else 200)
     app.register_blueprint(bp)

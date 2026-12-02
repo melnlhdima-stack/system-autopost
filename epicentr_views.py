@@ -9,6 +9,7 @@ import psycopg2
 from psycopg2.extras import Json, RealDictCursor
 
 import epicentr
+import marketplace_pricing
 from operations import positive_id
 
 bp = Blueprint('epicentr', __name__)
@@ -74,6 +75,8 @@ def register(app, get_db):
                 cur.execute(epicentr.PRODUCTS + ' AND f.token=%s AND content.payload IS NOT NULL'
                             ' ORDER BY c.category_code,p.id', (token,))
                 rows = cur.fetchall()
+                if rows:
+                    marketplace_pricing.apply(cur, 'epicentr', rows[0]['supplier_id'], rows)
             payload = epicentr.build_feed(rows, stock_only=stock_only)
         except (psycopg2.Error, RuntimeError, ValueError) as exc:
             current_app.logger.warning('Epicentr feed failed: %s', type(exc).__name__)
