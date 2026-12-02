@@ -36,3 +36,20 @@ class MarketplaceImportTests(unittest.TestCase):
         self.assertEqual(first.findtext('article'), second.findtext('article'))
         self.assertEqual(first.findtext('vendor'), 'Example')
         self.assertEqual(first.findtext('description_ua'), 'Має кишеню.')
+
+    def test_winter_jacket_uses_its_own_commission(self):
+        row = {'purchase_price': Decimal('1000'), 'sale_price': Decimal('1200'),
+               'category': 'Куртки', 'title': 'Чоловічий пуховик'}
+        config = {'commission': Decimal('16'), 'rules': {'groups': {'winter_jacket': '500'},
+                  'group_commissions': {'winter_jacket': '19'}}}
+        self.assertEqual(adjusted_price(row, config), Decimal('1851.86'))
+
+    def test_epicentr_fixed_net_tiers(self):
+        from marketplace_pricing_views import EPICENTR_PRESET
+        config = {'commission': Decimal('20'), 'rules': {
+            'tiers': EPICENTR_PRESET, 'tier_mode': 'fixed_net'}}
+        for cost, price in [('249.99', '300.00'), ('250', '387.50'),
+                            ('350', '525.00'), ('2750', '3843.75')]:
+            row = {'purchase_price': Decimal(cost), 'sale_price': Decimal('300.00')}
+            self.assertEqual(adjusted_price(row, config), Decimal(price))
+        self.assertEqual(EPICENTR_PRESET[-1], (100000, 10050))

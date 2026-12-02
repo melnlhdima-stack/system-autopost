@@ -7,6 +7,7 @@ from pricing import number
 GROUPS = {
     'knitwear': ('Кофти, светри, худі, кардигани, зіп-худі', r'кофт|светр|свитер|худі|худи|кардиган|толстов|світшот|свитшот|джемпер'),
     'vest': ('Жилетки', r'жилет'),
+    'winter_jacket': ('Зимові куртки та пуховики', r'пухов|(?:зимов|зимн)\w*[^,;]*куртк|куртк[^,;]*(?:зимов|зимн)'),
     'jacket': ('Куртки осінь–весна', r'куртк|демісезонн.*пальт'),
     'windbreaker': ('Вітровки', r'вітров|ветров'),
     'tee': ('Футболки', r'футболк'),
@@ -24,7 +25,7 @@ GROUPS = {
     'summer': ('Літні комплекти', r'(?:літн|летн)\w*\s+(?:комплект|костюм)|комплект\w*\s+(?:літн|летн)'),
     'belt': ('Ремені', r'ремен|ремін|ремень'),
 }
-SPECIFIC = ('tracksuit', 'summer', 'windbreaker', 'loafer', 'joggers', 'jeans', 'polo')
+SPECIFIC = ('tracksuit', 'summer', 'windbreaker', 'winter_jacket', 'loafer', 'joggers', 'jeans', 'polo')
 ORDER = (*SPECIFIC, *(key for key in GROUPS if key not in SPECIFIC))
 
 
@@ -37,8 +38,10 @@ def group_for(category, title):
                 for specific in ('joggers', 'jeans'):
                     if re.search(GROUPS[specific][1], str(title or ''), re.I):
                         return specific
-            if key == 'jacket' and re.search(GROUPS['windbreaker'][1], str(title or ''), re.I):
-                return 'windbreaker'
+            if key == 'jacket':
+                for specific in ('winter_jacket', 'windbreaker'):
+                    if re.search(GROUPS[specific][1], str(title or ''), re.I):
+                        return specific
             return key
     for key in ORDER:
         if re.search(GROUPS[key][1], str(title or ''), re.I):
@@ -59,8 +62,11 @@ def adjusted_price(row, config):
     if not cost:
         return row['sale_price']
     rules = config['rules']
-    margin = rules.get('groups', {}).get(group_for(row.get('category'), row.get('title')))
+    group = group_for(row.get('category'), row.get('title'))
+    margin = rules.get('groups', {}).get(group)
+    commission = config['commission']
     if margin is not None:
+        commission = Decimal(rules.get('group_commissions', {}).get(group, commission))
         target = cost + Decimal(margin)
     else:
         tiers = rules.get('tiers', [])
@@ -68,8 +74,11 @@ def adjusted_price(row, config):
                      if Decimal(threshold) <= cost), None)
         if tier is None:
             return row['sale_price']
-        target = cost * (1 + Decimal(tier) / 100)
-    return (target / (1 - config['commission'] / 100)).quantize(Decimal('.01'), rounding=ROUND_CEILING)
+        if rules.get('tier_mode') == 'fixed_net':
+            target = cost + Decimal(tier)
+        else:
+            target = cost * (1 + Decimal(tier) / 100)
+    return (target / (1 - commission / 100)).quantize(Decimal('.01'), rounding=ROUND_CEILING)
 
 
 def apply(cur, marketplace, supplier_id, rows):

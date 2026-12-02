@@ -19,19 +19,32 @@
 <form method="post">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <input type="hidden" name="supplier_id" value="{{ sid }}">
-<label>Комісія майданчика, %<input name="commission" type="number" min="0" max="99.99" step=".01" value="{{ config.commission if config else '' }}" required></label>
+<label>Комісія за замовчуванням, %
+<input name="commission" type="number" min="0" max="99.99" step=".01" value="{{ config.commission if config else '' }}"
+{% if commission_range %}placeholder="{{ commission_range[0] }}–{{ commission_range[1] }}"{% endif %} required></label>
 {% if marketplace=='epicentr' %}
-<label>Пороги закупівельної ціни та відсоткова націнка (один поріг на рядок)
-<textarea name="tiers" rows="12" placeholder="Мінімальна сума : відсоток">{% for lower,pct in rules.get('tiers',[]) %}{{ lower }} : {{ pct }}
+{% set mode = rules.get('tier_mode','percent') if config else 'fixed_net' %}
+<label>Націнка за порогами<select name="tier_mode">
+<option value="fixed_net"{% if mode=='fixed_net' %} selected{% endif %}>Чистий прибуток, грн</option>
+<option value="percent"{% if mode=='percent' %} selected{% endif %}>Відсоток від закупівлі</option>
+</select></label>
+<label>Поріг закупівлі : націнка (один поріг на рядок)
+<textarea name="tiers" rows="12" placeholder="250 : 60">{% for lower, markup in (rules.get('tiers',[]) if config else epicentr_preset) %}{{ lower }} : {{ markup }}
 {% endfor %}</textarea></label>
+{% if not config %}<p>Заповнено шкалу до 100 000 грн. Після 2 500 грн кожні 250 грн закупівельної ціни додають 25 грн до цільового прибутку.</p>{% endif %}
 {% else %}
-<div class="fields">
+{% if commission_range %}<p>Комісія для одягу за твоїми даними: {{ commission_range[0] }}–{{ commission_range[1] }}%. Вкажи фактичну ставку категорії або залиш її порожньою для загальної ставки.</p>{% endif %}
+<div class="scroll"><table>
+<thead><tr><th>Категорія</th><th>Комісія, %</th><th>Цільовий чистий прибуток, грн</th></tr></thead>
+<tbody>
 {% for key, group in groups.items() %}
-<label>{{ group[0] }} · чистий прибуток, грн<input name="{{ key }}" type="number" min="0" step=".01" value="{{ rules.get('groups',{}).get(key,'') }}"></label>
+<tr><td>{{ group[0] }}</td>
+<td><input name="commission_{{ key }}" aria-label="Комісія · {{ group[0] }}" type="number" min="0" max="99.99" step=".01" value="{{ rules.get('group_commissions',{}).get(key,'') }}" placeholder="Загальна ставка"></td>
+<td><input name="{{ key }}" aria-label="Чистий прибуток · {{ group[0] }}" type="number" min="0" step=".01" value="{{ rules.get('groups',{}).get(key,'') }}"></td></tr>
 {% endfor %}
-</div>
+</tbody></table></div>
 {% endif %}
-<p>Порожні правила залишають поточну ціну. Ручна ціна Prom.ua має пріоритет.</p>
+<p>Ціна продажу враховує комісію майданчика. Порожні правила залишають поточну ціну. Ручна ціна Prom.ua має пріоритет.</p>
 <button>Зберегти правила</button>
 </form>
 </div>
