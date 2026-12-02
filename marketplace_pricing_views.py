@@ -4,7 +4,7 @@ import secrets
 from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
 from psycopg2.extras import Json, RealDictCursor
 
-from marketplace_pricing import GROUPS, read
+from marketplace_pricing import EPICENTR_COMMISSION, EPICENTR_PRESET, GROUPS, read
 from operations import positive_id
 from pricing import number
 
@@ -12,12 +12,7 @@ MARKETS = {'prom':'Prom.ua', 'kasta':'Kasta', 'rozetka':'ROZETKA', 'olx':'OLX', 
 
 
 COMMISSION_RANGES = {'prom': (16, 19), 'rozetka': (19, 21), 'kasta': (15, 17)}
-EPICENTR_PRESET = [
-    (250, 60), (350, 70), (500, 85), (750, 125), (1000, 150), (1250, 175),
-    (1500, 200), (1750, 225), (2000, 250), (2250, 275), (2500, 300),
-    *((threshold, 300 + (threshold - 2500) // 250 * 25)
-      for threshold in range(2750, 100001, 250)),
-]
+
 
 
 def register(app, get_db):
@@ -81,6 +76,6 @@ def register(app, get_db):
                                markets=MARKETS, groups=GROUPS, suppliers=suppliers, sid=sid,
                                config=config, csrf=session['csrf'],
                                commission_range=COMMISSION_RANGES.get(marketplace),
-                               epicentr_preset=EPICENTR_PRESET)
+                               epicentr_preset=EPICENTR_PRESET, epicentr_commission=EPICENTR_COMMISSION)
 
     app.register_blueprint(bp)

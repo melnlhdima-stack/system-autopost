@@ -4,6 +4,14 @@ import re
 
 from pricing import number
 
+EPICENTR_COMMISSION = Decimal("15.00")
+EPICENTR_PRESET = [
+    (250, 60), (350, 70), (500, 85), (750, 125), (1000, 150), (1250, 175),
+    (1500, 200), (1750, 225), (2000, 250), (2250, 275), (2500, 300),
+    *((threshold, 300 + (threshold - 2500) // 250 * 25)
+      for threshold in range(2750, 100001, 250)),
+]
+
 GROUPS = {
     'knitwear': ('Кофти, светри, худі, кардигани, зіп-худі', r'кофт|светр|свитер|худі|худи|кардиган|толстов|світшот|свитшот|джемпер'),
     'vest': ('Жилетки', r'жилет'),
@@ -83,6 +91,9 @@ def adjusted_price(row, config):
 
 def apply(cur, marketplace, supplier_id, rows):
     config = read(cur, marketplace, supplier_id)
+    if config is None and marketplace == 'epicentr':
+        config = {'commission': EPICENTR_COMMISSION,
+                  'rules': {'tier_mode': 'fixed_net', 'tiers': EPICENTR_PRESET}}
     for row in rows:
         row['sale_price'] = adjusted_price(row, config)
     return rows
