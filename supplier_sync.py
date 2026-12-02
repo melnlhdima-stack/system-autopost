@@ -94,6 +94,18 @@ def sync_one(get_db, download, parse, sid, *, automatic=False):
                     cur.execute("""UPDATE autopost_ai.rozetka_stock SET quantity=0
                         WHERE supplier_id=%s AND quantity>0 AND NOT (external_id=ANY(%s))""",
                         (sid, [row[1] for row in rows]))
+            cur.execute("SELECT full_snapshot FROM autopost_ai.kasta_feeds WHERE supplier_id=%s", (sid,))
+            kasta = cur.fetchone()
+            if kasta:
+                stock_rows = [(sid, row[1], 0 if row[11] is False else row[10])
+                              for row in rows]
+                execute_batch(cur, """INSERT INTO autopost_ai.kasta_stock (supplier_id,external_id,quantity)
+                    VALUES (%s,%s,%s) ON CONFLICT (supplier_id,external_id)
+                    DO UPDATE SET quantity=EXCLUDED.quantity""", stock_rows, page_size=200)
+                if kasta['full_snapshot']:
+                    cur.execute("""UPDATE autopost_ai.kasta_stock SET quantity=0
+                        WHERE supplier_id=%s AND quantity IS DISTINCT FROM 0 AND NOT (external_id=ANY(%s))""",
+                        (sid, [row[1] for row in rows]))
             cur.execute("UPDATE public.suppliers SET last_sync_at=NOW() WHERE id=%s", (sid,))
             cur.execute("""INSERT INTO public.sync_logs
                 (supplier_id,status,total_products,added_products,updated_products,error_count,finished_at)

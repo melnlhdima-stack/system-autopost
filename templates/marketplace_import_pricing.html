@@ -1,0 +1,38 @@
+<h1>Ціни імпорту · {{ markets[marketplace] }}</h1>
+{% for key, name in markets.items() %}
+<a href="{{ url_for('import_pricing.workspace',marketplace=key,supplier_id=sid) }}">{{ name }}</a> {% endfor %}
+{% for category,message in get_flashed_messages(with_categories=true) %}
+<p class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</p>
+{% endfor %}
+<div class="card">
+<form method="get">
+<label>Постачальник<select name="supplier_id" required>
+<option value="">Оберіть постачальника</option>
+{% for row in suppliers %}<option value="{{ row.id }}" {% if row.id==sid %}selected{% endif %}>{{ row.name }}</option>{% endfor %}
+</select></label>
+<button>Відкрити</button>
+</form>
+</div>
+{% if sid %}
+{% set rules = config.rules if config else {} %}
+<div class="card">
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="supplier_id" value="{{ sid }}">
+<label>Комісія майданчика, %<input name="commission" type="number" min="0" max="99.99" step=".01" value="{{ config.commission if config else '' }}" required></label>
+{% if marketplace=='epicentr' %}
+<label>Пороги закупівельної ціни та відсоткова націнка (один поріг на рядок)
+<textarea name="tiers" rows="12" placeholder="Мінімальна сума : відсоток">{% for lower,pct in rules.get('tiers',[]) %}{{ lower }} : {{ pct }}
+{% endfor %}</textarea></label>
+{% else %}
+<div class="fields">
+{% for key, group in groups.items() %}
+<label>{{ group[0] }} · чистий прибуток, грн<input name="{{ key }}" type="number" min="0" step=".01" value="{{ rules.get('groups',{}).get(key,'') }}"></label>
+{% endfor %}
+</div>
+{% endif %}
+<p>Порожні правила залишають поточну ціну. Ручна ціна Prom.ua має пріоритет.</p>
+<button>Зберегти правила</button>
+</form>
+</div>
+{% endif %}

@@ -1,0 +1,67 @@
+from contextlib import closing
+import secrets
+
+from flask import Blueprint, abort, flash, redirect, render_template, request, session, url_for
+from psycopg2.extras import Json, RealDictCursor
+
+from marketplace_pricing import GROUPS, read
+from operations import positive_id
+from pricing import number
+
+MARKETS = {'prom':'Prom.ua', 'kasta':'Kasta', 'rozetka':'ROZETKA', 'olx':'OLX', 'epicentr':'Епіцентр'}
+
+
+def register(app, get_db):
+    bp = Blueprint('import_pricing', __name__)
+
+    @bp.route('/import-pricing/<marketplace>', methods=['GET', 'POST'])
+    def workspace(marketplace):
+        if marketplace not in MARKETS:
+            abort(404)
+        session.setdefault('csrf', secrets.token_hex(32))
+        try:
+            sid = positive_id(request.values['supplier_id']) if request.values.get('supplier_id') else None
+            with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute('SELECT id,name FROM public.suppliers ORDER BY name,id')
+                suppliers = cur.fetchall()
+                if sid is not None and not any(row['id'] == sid for row in suppliers):
+                    abort(404)
+                if request.method == 'POST':
+                    if sid is None:
+                        raise ValueError('Оберіть постачальника.')
+                    commission = number(request.form.get('commission'), '99.99')
+                    rules = {'groups': {}, 'tiers': []}
+                    if marketplace == 'epicentr':
+                        tiers = {}
+                        for line in request.form.get('tiers', '').splitlines():
+                            if not line.strip():
+                                continue
+                            lower, separator, percent = line.partition(':')
+                            if not separator:
+                                raise ValueError('Формат рядка: від суми : відсоток.')
+                            threshold = number(lower.strip(), '100000')
+                            if threshold in tiers:
+                                raise ValueError('Межі діапазонів мають бути унікальними.')
+                            tiers[threshold] = number(percent.strip(), '100000')
+                        rules['tiers'] = [[str(lower), str(tiers[lower])] for lower in sorted(tiers)]
+                    else:
+                        rules['groups'] = {
+                            key: str(number(request.form[key]))
+                            for key in GROUPS if request.form.get(key, '').strip()
+                        }
+                    cur.execute("""INSERT INTO autopost_ai.marketplace_import_pricing
+                        (marketplace,supplier_id,commission,rules) VALUES (%s,%s,%s,%s)
+                        ON CONFLICT (marketplace,supplier_id) DO UPDATE
+                        SET commission=EXCLUDED.commission,rules=EXCLUDED.rules""",
+                        (marketplace, sid, commission, Json(rules)))
+                    flash('Правила цін збережено.', 'ok')
+                    return redirect(url_for('.workspace', marketplace=marketplace, supplier_id=sid), code=303)
+                config = read(cur, marketplace, sid) if sid else None
+        except ValueError as exc:
+            flash(str(exc), 'error')
+            return redirect(url_for('.workspace', marketplace=marketplace), code=303)
+        return render_template('index.html', page='import-pricing', marketplace=marketplace,
+                               markets=MARKETS, groups=GROUPS, suppliers=suppliers, sid=sid,
+                               config=config, csrf=session['csrf'])
+
+    app.register_blueprint(bp)

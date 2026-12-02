@@ -1,0 +1,30 @@
+<h1>Імпорт у Kasta</h1>
+{% for category,message in get_flashed_messages(with_categories=true) %}
+<p class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</p>
+{% endfor %}
+<div class="card">
+<form method="get">
+<label>Постачальник<select name="supplier_id" required>
+<option value="">Оберіть XML/YML-постачальника</option>
+{% for row in suppliers %}<option value="{{ row.id }}" {% if supplier and supplier.id==row.id %}selected{% endif %}>{{ row.name }}</option>{% endfor %}
+</select></label>
+<button>Відкрити</button>
+</form>
+</div>
+{% if supplier %}
+<div class="card">
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="supplier_id" value="{{ supplier.id }}">
+<label><input type="checkbox" name="full_snapshot" {% if supplier.full_snapshot %}checked{% endif %}>
+Прайс містить весь асортимент. Обнуляти залишки відсутніх позицій.</label>
+<p><button>{{ 'Зберегти налаштування' if supplier.token else 'Створити фід' }}</button></p>
+</form>
+<a href="{{ url_for('import_pricing.workspace',marketplace='kasta',supplier_id=supplier.id) }}">Ціни імпорту Kasta</a>
+{% if supplier.token %}
+<p><label>URL фіда для Kasta HUB<input readonly value="{{ url_for('kasta.feed',token=supplier.token,_external=True,_scheme='https') }}"></label></p>
+<p>Оновлення джерела: {{ supplier.last_sync_at or 'ще не виконувалося' }}.</p>
+<p>Додай URL у Kasta HUB → Товари → Імпорт новинок → XML. Заверши зіставлення категорій і характеристик у HUB та ввімкни періодичне завантаження.</p>
+{% endif %}
+</div>
+{% endif %}

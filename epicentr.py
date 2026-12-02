@@ -34,7 +34,7 @@ SCHEMA = {
     'additionalProperties': False,
 }
 PRODUCTS = """
-    SELECT p.id,p.supplier_id,p.title,p.description,p.brand,p.sku,p.sale_price,
+    SELECT p.id,p.supplier_id,p.title,p.description,p.brand,p.sku,p.sale_price,p.purchase_price,p.category,
            p.available,p.quantity,p.images,p.attributes,c.category_code,c.category_name,
            c.attribute_set_code,c.attribute_set_name,c.attributes AS mappings,
            content.payload AS content

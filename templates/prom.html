@@ -13,6 +13,7 @@
     </fieldset>
 {% endmacro %}
 <h1>Prom.ua</h1>
+<p><a href="{{ url_for('import_pricing.workspace',marketplace='prom') }}">Ціни імпорту Prom.ua</a></p>
 {% for category,message in get_flashed_messages(with_categories=true) %}<div class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</div>{% endfor %}
 <section class="card">
     <h2>Додати товари до каталогу</h2>

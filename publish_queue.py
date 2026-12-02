@@ -132,11 +132,17 @@ def build_payload(row, form, external_id):
                 price=dict(value=float(amount(row['sale_price'])),currency='UAH',negotiable=False,trade=False,budget=False),
                 attributes=attrs, auto_extend_enabled=False)
 
+def apply_import_pricing(cur, row):
+    if row.get('supplier_id') and row.get('external_id') and not row['external_id'].startswith('ai-'):
+        from marketplace_pricing import adjusted_price, read
+        row['sale_price'] = adjusted_price(row, read(cur, 'olx', row['supplier_id']))
+
+
 def enqueue(cur, publication_id, form):
     if form.get('confirm')!='yes':
         raise ValueError('Підтвердьте зміст оголошення та право продавати товар.')
     cur.execute("""SELECT b.id,b.status,b.olx_ad_id,b.olx_category_id,p.title,p.description,p.images,
-        p.sale_price,p.available,p.currency,p.brand,p.attributes AS product_attributes,a.active AS account_active,a.status AS account_status
+        p.sale_price,p.purchase_price,p.category,p.supplier_id,p.external_id,p.available,p.currency,p.brand,p.attributes AS product_attributes,a.active AS account_active,a.status AS account_status
         FROM public.publications b JOIN public.products p ON p.id=b.product_id
         JOIN public.olx_accounts a ON a.id=b.account_id
         WHERE b.id=%s FOR UPDATE OF b,p,a""",(publication_id,))
@@ -157,6 +163,7 @@ def enqueue(cur, publication_id, form):
     except ValueError:
         raise ValueError('Вкажіть час ISO 8601 з часовим поясом (до 90 днів).')
     external_id=existing['external_id'] if existing else 'autopost-'+secrets.token_hex(16)
+    apply_import_pricing(cur, row)
     payload=build_payload(row,form,external_id)
     payload['_catalog_facts'] = catalog_facts(row)
     if existing:
@@ -205,7 +212,7 @@ def claim(get_db):
     with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT j.publication_id,j.payload,j.external_id,b.account_id,b.olx_ad_id,
             b.status,b.olx_category_id,p.title,p.description,p.images,p.available,p.currency,p.sale_price,
-            p.brand,p.attributes AS product_attributes,
+            p.brand,p.purchase_price,p.category,p.supplier_id,p.external_id AS product_external_id,p.attributes AS product_attributes,
             a.active,a.status AS account_status,c.external_user_id,c.encrypted_tokens
             FROM autopost_ai.olx_publish_jobs j JOIN public.publications b ON b.id=j.publication_id
             JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id
@@ -217,6 +224,9 @@ def claim(get_db):
         if not row:
             return None
         payload=row['payload']
+        price_row = dict(row, external_id=row.get('product_external_id'))
+        apply_import_pricing(cur, price_row)
+        row['sale_price'] = price_row['sale_price']
         title = (row['title'] or '').strip()
         description = (row['description'] or '').strip()
         facts_match = True

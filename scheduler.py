@@ -13,6 +13,7 @@ import prom_sales_agent
 import marketplace_sales_agent
 import epicentr
 import epicentr_pim
+import kasta
 
 logger = logging.getLogger(__name__)
 
@@ -39,6 +40,7 @@ def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed)
             ('prom_feeds',lambda:prom_supplier_feeds.run_pending(factory)),
             ('epicentr_categories',lambda:epicentr_pim.update_categories(factory)),
             ('epicentr_feeds',lambda:epicentr.run_pending(factory)),
+            ('kasta_feeds',lambda:kasta.run_pending(factory)),
         )
         for name, task in tasks:
             try:
