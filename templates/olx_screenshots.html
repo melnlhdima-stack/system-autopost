@@ -3,14 +3,18 @@
 <p><a href="{{ url_for('ai_draft') }}">Імпорт одного товару в каталог</a> · <a href="{{ url_for('operations.workspace', section='queue') }}">Черга OLX</a></p>
 {% if not accounts %}<p class="notice">Для відправлення в OLX <a href="{{ url_for('operations.workspace', section='accounts') }}">підключіть активний акаунт</a>. Розпізнавання доступне вже зараз.</p>{% endif %}
 <form id="olx-batch" class="card" data-analyze="{{ url_for('ai_analyze') }}" data-save="{{ url_for('ai_save') }}"
-      data-categories="{{ url_for('olx_screenshots.categories') }}" data-batch-limit="{{ batch_limit }}"
+      data-price="{{ url_for('olx_screenshots.price') }}" data-categories="{{ url_for('olx_screenshots.categories') }}" data-batch-limit="{{ batch_limit }}"
       data-group-limit="{{ screenshot_limit }}" data-photo-limit="{{ photo_limit }}">
     <input name="csrf" type="hidden" value="{{ csrf }}">
     <div class="fields">
         <label class="wide">Скриншоти<input id="olx-files" type="file" multiple accept="image/jpeg,image/png,image/webp"></label>
         <label class="wide check"><input name="supplier_prices" type="checkbox" value="yes"> Ціни на скриншотах є моїми закупівельними</label>
         <label class="wide check"><input name="screenshots_are_photos" type="checkbox" value="yes"> Використати скриншоти як фото, якщо на них лише товар</label>
-        <label>Націнка на товар, грн<input name="markup_uah" type="number" min="0" max="99999999.99" step="0.01" value="0" required></label>
+        <label>Постачальник для підстановки ціни<select name="supplier_id">
+            <option value="">Ручна націнка</option>
+            {% for supplier in suppliers %}<option value="{{ supplier.id }}">{{ supplier.name }}</option>{% endfor %}
+        </select> <a href="{{ url_for('import_pricing.workspace', marketplace='olx') }}">Ціни імпорту OLX</a></label>
+        <label>Резервна націнка, грн<input name="markup_uah" type="number" min="0" max="99999999.99" step="0.01" value="0" required></label>
         <label>OLX-акаунт<select name="olx_account_id" required>
             <option value="">Оберіть акаунт</option>
             {% for account in accounts %}<option value="{{ account.id }}">{{ account.name }}</option>{% endfor %}
@@ -56,6 +60,10 @@
                 <label class="wide">Опис<textarea name="description" rows="4" maxlength="20000"></textarea></label>
                 <label>Закупівельна ціна, грн<input name="purchase_price" type="number" min="0.01" max="99999999.99" step="0.01"></label>
                 <label>Націнка для цього товару, грн<input name="markup_uah" type="number" min="0" max="99999999.99" step="0.01" placeholder="Спільна націнка"></label>
+                <label>Категорія для ціни<select name="pricing_group">
+                    <option value="">Розпізнана категорія</option>
+                    {% for key, group in groups.items() %}<option value="{{ key }}">{{ group[0] }}</option>{% endfor %}
+                </select></label>
                 <p data-price class="status"></p>
                 <label class="check"><input name="available" type="checkbox" value="yes"> Товар у наявності</label>
                 <label class="wide">Інший ID категорії OLX<input name="olx_category_id" inputmode="numeric" maxlength="19" placeholder="Спільна категорія"></label>

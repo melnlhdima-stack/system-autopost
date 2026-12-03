@@ -25,7 +25,28 @@
         const markup = item.field('markup_uah');
         const amount = markup.value === '' ? form.elements.markup_uah : markup;
         const total = cost.valueAsNumber + amount.valueAsNumber;
-        item.node.querySelector('[data-price]').textContent = total > 0 && total <= 99999999.99
+        const display = item.node.querySelector('[data-price]');
+        const supplier = form.elements.supplier_id.value;
+        clearTimeout(item.priceTimer);
+        const version = item.priceVersion = (item.priceVersion || 0) + 1;
+        if (supplier && item.draft && cost.valueAsNumber > 0 && cost.validity.valid && amount.validity.valid) {
+            display.textContent = 'Розрахунок ціни OLX…';
+            const params = new URLSearchParams({
+                supplier_id: supplier, purchase_price: cost.value, markup_uah: amount.value,
+                category: item.draft.category || '', title: item.field('title').value,
+                pricing_group: item.field('pricing_group').value,
+            });
+            item.priceTimer = setTimeout(async () => {
+                try {
+                    const quote = await fetchResult(form.dataset.price + '?' + params);
+                    if (version === item.priceVersion) display.textContent = `Ціна OLX ${priceFormat.format(quote.price)}`;
+                } catch (error) {
+                    if (version === item.priceVersion) display.textContent = error.message;
+                }
+            }, 200);
+            return;
+        }
+        display.textContent = total > 0 && total <= 99999999.99
             && cost.valueAsNumber > 0 && cost.validity.valid && amount.validity.valid
             ? `Ціна OLX ${priceFormat.format(total)}` : 'Укажіть закупівельну ціну та націнку';
     }
@@ -170,6 +191,7 @@
         items.filter(item => item.draft && !item.saved && item.draft.available !== 'no')
             .forEach(item => { item.field('available').checked = true; });
     };
+    form.elements.supplier_id.addEventListener('change', () => items.forEach(pricePreview));
     form.elements.markup_uah.addEventListener('input', () => items.forEach(pricePreview));
 
     async function queue(item) {
@@ -178,7 +200,7 @@
         body.set('analysis_token', item.token);
         fields.forEach(key => body.set(key, item.draft[key] || ''));
         for (const key of ['title', 'description', 'purchase_price', 'photo_urls']) body.set(key, item.field(key).value);
-        for (const key of ['markup_uah', 'olx_category_id', 'olx_attributes']) {
+        for (const key of ['markup_uah', 'olx_category_id', 'olx_attributes', 'pricing_group']) {
             if (item.field(key).value.trim()) body.set(key, item.field(key).value.trim());
         }
         if (!item.field('available').checked || !item.field('purchase_price').validity.valid) {

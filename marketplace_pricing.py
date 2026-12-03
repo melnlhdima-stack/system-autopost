@@ -70,7 +70,7 @@ def adjusted_price(row, config):
     if not cost:
         return row['sale_price']
     rules = config['rules']
-    group = group_for(row.get('category'), row.get('title'))
+    group = row.get('pricing_group') or group_for(row.get('category'), row.get('title'))
     margin = rules.get('groups', {}).get(group)
     commission = config['commission']
     if margin is not None:
