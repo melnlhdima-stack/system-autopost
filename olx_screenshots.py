@@ -11,6 +11,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 
 import ai_import
+import marketplace_pricing
 import olx_api
 import olx_auth
 from pricing import number
@@ -29,6 +30,18 @@ def serializer():
 
 def analysis_token(fingerprint):
     return serializer().dumps(fingerprint)
+
+
+def sale_price(cur, supplier_id, fields, markup, group=None):
+    cost = publish_queue.amount(fields['purchase_price'].replace(',', '.'))
+    base = publish_queue.amount(cost + number(markup))
+    if group and group not in marketplace_pricing.GROUPS:
+        raise ValueError('Оберіть категорію зі списку.')
+    config = marketplace_pricing.read(cur, 'olx', supplier_id) if supplier_id else None
+    return publish_queue.amount(marketplace_pricing.adjusted_price({
+        'category': fields.get('category'), 'title': fields.get('title'),
+        'purchase_price': cost, 'sale_price': base, 'pricing_group': group,
+    }, config))
 
 
 def prepare(form, fields):
@@ -93,12 +106,27 @@ def register(app, get_db):
             with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
                 cur.execute('SELECT a.id,a.name ' + ACCOUNTS + ' ORDER BY a.name,a.id')
                 accounts = cur.fetchall()
+                cur.execute('SELECT id,name FROM public.suppliers ORDER BY name,id')
+                suppliers = cur.fetchall()
         except (psycopg2.Error, RuntimeError):
             app.logger.warning('OLX screenshot account list unavailable')
-            accounts = []
-        return render_template('index.html', page='olx-screenshots', accounts=accounts,
+            accounts, suppliers = [], []
+        return render_template('index.html', page='olx-screenshots', accounts=accounts, suppliers=suppliers, groups=marketplace_pricing.GROUPS,
                                csrf=session['csrf'], batch_limit=BATCH_LIMIT,
                                screenshot_limit=ai_import.SCREENSHOT_LIMIT, photo_limit=ai_import.PHOTO_LIMIT)
+
+    @bp.get('/ai-import/olx/price')
+    def price():
+        try:
+            supplier_id = publish_queue.positive(request.args.get('supplier_id'))
+            with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+                quote = sale_price(cur, supplier_id, request.args, request.args.get('markup_uah', '0'),
+                                   request.args.get('pricing_group'))
+            return jsonify(price=str(quote))
+        except ValueError as error:
+            return jsonify(error=str(error)), 400
+        except (psycopg2.Error, RuntimeError):
+            return jsonify(error='Не вдалося розрахувати ціну OLX.'), 503
 
     @bp.get('/ai-import/olx/categories')
     def categories():

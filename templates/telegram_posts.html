@@ -1,0 +1,30 @@
+<h1>Telegram-магазин</h1>
+<p><a href="{{ url_for('import_pricing.workspace', marketplace='telegram') }}">Ціни Telegram за категоріями</a></p>
+{% if not connected %}<p class="notice">Для публікації потрібно підключити бота й канал магазину. Розпізнавання та перегляд доступні.</p>{% endif %}
+<form id="telegram-post" class="card" data-sizes="{{ url_for('telegram_posts.sizes') }}" data-post="{{ url_for('telegram_posts.post') }}">
+    <input name="csrf" type="hidden" value="{{ csrf }}">
+    <div class="fields">
+        <label>Скриншоти одного товару<input name="screenshots" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label>
+        <p><button type="button" id="telegram-read">Розпізнати розміри</button></p>
+        <label>Розміри<input name="sizes" maxlength="200" required placeholder="S M L XL XXL"></label>
+        <label>Закупівельна ціна, грн<input name="purchase_price" type="number" min="0.01" max="99999999.99" step="0.01" required></label>
+        <label>Постачальник<select name="supplier_id" required>
+            <option value="">Оберіть постачальника</option>
+            {% for supplier in suppliers %}<option value="{{ supplier.id }}">{{ supplier.name }}</option>{% endfor %}
+        </select></label>
+        <label>Категорія<select name="pricing_group" required>
+            <option value="">Оберіть категорію</option>
+            {% for key, group in groups.items() %}<option value="{{ key }}">{{ group[0] }}</option>{% endfor %}
+        </select></label>
+        <label>Чисті фото товару<input name="photos" type="file" multiple accept="image/jpeg,image/png,image/webp"></label>
+        <label>HTTPS-посилання на фото<textarea name="photo_urls" placeholder="Одне посилання на рядок"></textarea></label>
+    </div>
+    <p>Менеджер <a href="{{ manager }}">@mad3r_29</a></p>
+    <p class="form-actions">
+        <button type="submit">Попередній перегляд</button>
+        <button type="button" id="telegram-publish" data-connected="{{ 'yes' if connected else 'no' }}" disabled>Опублікувати в Telegram</button>
+    </p>
+    <p id="telegram-preview" class="product-description"></p>
+    <p id="telegram-feedback" role="status" aria-live="polite"></p>
+</form>
+<script defer src="{{ url_for('static', filename='telegram-posts.js') }}"></script>

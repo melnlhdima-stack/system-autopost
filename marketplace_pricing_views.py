@@ -8,7 +8,7 @@ from marketplace_pricing import EPICENTR_COMMISSION, EPICENTR_PRESET, GROUPS, re
 from operations import positive_id
 from pricing import number
 
-MARKETS = {'prom':'Prom.ua', 'kasta':'Kasta', 'rozetka':'ROZETKA', 'olx':'OLX', 'epicentr':'Епіцентр'}
+MARKETS = {'prom':'Prom.ua', 'kasta':'Kasta', 'rozetka':'ROZETKA', 'olx':'OLX', 'telegram':'Telegram', 'epicentr':'Епіцентр'}
 
 
 COMMISSION_RANGES = {'prom': (16, 19), 'rozetka': (19, 21), 'kasta': (15, 17)}

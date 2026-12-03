@@ -15,6 +15,7 @@ import ai_usage
 import operations
 import olx_auth
 import olx_screenshots
+import telegram_posts
 import supplier_sync
 import prom_export
 import prom_photo_frames
@@ -887,6 +888,13 @@ def ai_save():
                                 (store_ids,))
                     if len(cur.fetchall()) != len(store_ids):
                         return jsonify(error='Список активних магазинів змінився. Оновіть сторінку.'), 400
+                if olx_batch and supplier_id is not None:
+                    with conn.cursor(cursor_factory=RealDictCursor) as pricing_cur:
+                        fields['sale_price'] = str(olx_screenshots.sale_price(
+                            pricing_cur, supplier_id, fields, request.form.get('markup_uah', '0'),
+                            request.form.get('pricing_group'),
+                        ))
+                    values = validate_product(fields, False)
                 for photo in photos:
                     path = f'{draft_id}/{secrets.token_hex(16)}.jpg'
                     paths.append(path)
@@ -1166,6 +1174,7 @@ kasta.register(app, lambda: get_db())
 marketplace_pricing_views.register(app, lambda: get_db())
 prom_multi_views.register(app, lambda: get_db())
 olx_screenshots.register(app, lambda: get_db())
+telegram_posts.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
 
