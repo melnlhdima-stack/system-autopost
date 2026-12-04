@@ -54,7 +54,7 @@ def register(app, get_db):
             with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
                 if request.method == 'POST':
                     action = request.form.get('action')
-                    if action in ('catalog_scan', 'catalog_confirm', 'catalog_cancel'):
+                    if action in ('catalog_scan', 'catalog_confirm', 'catalog_cancel', 'catalog_resume'):
                         flash(prom_catalog_removal.change(cur, action, request.form), 'ok')
                         return redirect(url_for('.workspace'), code=303)
                     signed = request.form.get('preview')
@@ -91,7 +91,7 @@ def register(app, get_db):
                     LEFT JOIN public.olx_accounts a ON q.market='olx' AND a.id=q.account_id
                     ORDER BY q.updated_at DESC,q.account_id,q.item_id LIMIT 100""")
                 jobs = cur.fetchall()
-                cur.execute("""SELECT id,store_name,state,processed,cardinality(product_ids) AS total
+                cur.execute("""SELECT id,store_name,state,processed,last_id,last_error,cardinality(product_ids) AS total
                     FROM autopost_ai.prom_catalog_removals ORDER BY updated_at DESC,id DESC LIMIT 100""")
                 catalog_jobs = cur.fetchall()
         except BadSignature:
