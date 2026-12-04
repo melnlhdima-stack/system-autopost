@@ -2,6 +2,36 @@
 {% for category,message in get_flashed_messages(with_categories=true) %}
 <p class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</p>
 {% endfor %}
+<section class="card">
+    <h2>Весь каталог Prom.ua</h2>
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label>Магазин<select name="prom_account" required><option value="">Виберіть магазин</option>{% for row in stores %}<option value="{{ row.id }}">{{ row.name }}</option>{% endfor %}</select></label>
+        <p><button name="action" value="catalog_scan">Порахувати товари</button></p>
+    </form>
+    {% for job in catalog_jobs %}
+    <div class="card">
+        <strong>{{ job.store_name }}</strong>
+        <p>{{ {'scanning':'Підрахунок', 'ready':'Очікує підтвердження', 'queued':'Видалення в черзі', 'done':'Завершено', 'review':'Потрібна перевірка в Prom.ua', 'cancelled':'Зупинено'}[job.state] }} · {{ job.total }} позицій · видалено {{ job.processed }}</p>
+        {% if job.state == 'ready' %}
+        <form method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="job_id" value="{{ job.id }}">
+            <label>Введіть назву магазину для підтвердження<input name="store_name" required autocomplete="off"></label>
+            <p><button name="action" value="catalog_confirm" class="danger">Видалити {{ job.total }} позицій</button></p>
+        </form>
+        {% endif %}
+        {% if job.state in ('scanning','ready','queued') %}
+        <form method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="job_id" value="{{ job.id }}">
+            <button name="action" value="catalog_cancel" class="secondary">Зупинити</button>
+        </form>
+        {% endif %}
+    </div>
+    {% endfor %}
+    <p class="muted">Оновіть сторінку, щоб побачити стан підрахунку або видалення.</p>
+</section>
 {% if preview %}
 <div class="card">
     <h2>{{ preview.name }} · {{ preview.rows|length }} позицій</h2>

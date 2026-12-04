@@ -12,6 +12,7 @@ import olx_api
 import olx_auth
 import olx_maintenance
 import prom_store_api
+import prom_catalog_removal
 from publish_queue import BASE, positive
 
 LIMIT = 100
@@ -48,10 +49,14 @@ def register(app, get_db):
         session.setdefault('csrf', token_hex(32))
         signer = URLSafeTimedSerializer(current_app.secret_key, salt='store-removal')
         preview = None
-        stores = accounts = jobs = []
+        stores = accounts = jobs = catalog_jobs = []
         try:
             with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
                 if request.method == 'POST':
+                    action = request.form.get('action')
+                    if action in ('catalog_scan', 'catalog_confirm', 'catalog_cancel'):
+                        flash(prom_catalog_removal.change(cur, action, request.form), 'ok')
+                        return redirect(url_for('.workspace'), code=303)
                     signed = request.form.get('preview')
                     if signed:
                         if request.form.get('confirm') != 'yes':
@@ -86,6 +91,9 @@ def register(app, get_db):
                     LEFT JOIN public.olx_accounts a ON q.market='olx' AND a.id=q.account_id
                     ORDER BY q.updated_at DESC,q.account_id,q.item_id LIMIT 100""")
                 jobs = cur.fetchall()
+                cur.execute("""SELECT id,store_name,state,processed,cardinality(product_ids) AS total
+                    FROM autopost_ai.prom_catalog_removals ORDER BY updated_at DESC,id DESC LIMIT 100""")
+                catalog_jobs = cur.fetchall()
         except BadSignature:
             flash('Попередній перегляд застарів. Створіть його ще раз.', 'error')
         except ValueError as error:
@@ -95,7 +103,7 @@ def register(app, get_db):
         if request.method == 'POST' and preview is None:
             return redirect(url_for('.workspace'), code=303)
         return render_template('index.html', page='store-removal', csrf=session['csrf'],
-                               stores=stores, accounts=accounts, jobs=jobs, preview=preview, limit=LIMIT)
+                               stores=stores, accounts=accounts, jobs=jobs, catalog_jobs=catalog_jobs, preview=preview, limit=LIMIT)
 
     app.register_blueprint(bp)
 
