@@ -1,6 +1,10 @@
 """Snapshot and remove an explicitly confirmed Prom catalog."""
 from contextlib import closing
 from hashlib import sha256
+import logging
+from urllib.error import HTTPError
+
+import psycopg2
 
 from psycopg2.extras import RealDictCursor
 
@@ -8,6 +12,7 @@ import prom_store_api as api
 from publish_queue import positive
 
 PAGE = 100
+logger = logging.getLogger(__name__)
 
 
 def token_hash(store):
@@ -35,6 +40,15 @@ def change(cur, action, form):
     job_id = positive(form.get('job_id'))
     cur.execute('SELECT * FROM autopost_ai.prom_catalog_removals WHERE id=%s FOR UPDATE', (job_id,))
     job = cur.fetchone()
+    if action == 'catalog_resume':
+        if not job or job['state'] != 'review' or job['last_id'] is None:
+            raise ValueError('Це завдання підрахунку вже недоступне.')
+        try:
+            cur.execute("""UPDATE autopost_ai.prom_catalog_removals SET state='scanning',
+                scan_attempts=0,scan_retry_at=NULL,last_error=NULL,updated_at=now() WHERE id=%s""", (job_id,))
+        except psycopg2.errors.UniqueViolation:
+            raise ValueError('Для цього магазину вже є активне завдання.') from None
+        return 'Підрахунок продовжиться зі збереженої позиції.'
     if not job or job['state'] not in ('scanning', 'ready', 'queued'):
         raise ValueError('Завдання вже завершене або недоступне.')
     if action == 'catalog_cancel':
@@ -89,7 +103,8 @@ def advance(cur, job):
         ids, cursor = scan(token, job['last_id'])
         state = 'scanning' if cursor is not None else 'ready' if job['product_ids'] or ids else 'done'
         cur.execute("""UPDATE autopost_ai.prom_catalog_removals
-            SET product_ids=product_ids || %s::bigint[],last_id=%s,state=%s,updated_at=now() WHERE id=%s""",
+            SET product_ids=product_ids || %s::bigint[],last_id=%s,state=%s,
+                scan_attempts=0,scan_retry_at=NULL,last_error=NULL,updated_at=now() WHERE id=%s""",
                     (ids, cursor, state, job['id']))
     else:
         processed = job['processed']
@@ -108,15 +123,23 @@ def run_due(get_db):
     for _ in range(10):
         with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute("""SELECT * FROM autopost_ai.prom_catalog_removals WHERE state IN ('scanning','queued')
+                AND (scan_retry_at IS NULL OR scan_retry_at<=now())
                 ORDER BY updated_at,id LIMIT 1 FOR UPDATE SKIP LOCKED""")
             job = cur.fetchone()
             if not job:
                 break
             try:
                 state = advance(cur, job)
-            except (OSError, ValueError, TypeError):
-                cur.execute("UPDATE autopost_ai.prom_catalog_removals SET state='review',updated_at=now() WHERE id=%s",
-                            (job['id'],))
-                state = 'review'
+            except (OSError, ValueError, TypeError) as error:
+                label = api.error_label(error)
+                transient = (error.code in (408, 429) or 500 <= error.code < 600
+                             if isinstance(error, HTTPError) else isinstance(error, OSError))
+                retry = job['state'] == 'scanning' and transient and job['scan_attempts'] < 4
+                state = 'scanning' if retry else 'review'
+                logger.warning('Prom catalog job %s %s: %s', job['id'], state, label)
+                cur.execute("""UPDATE autopost_ai.prom_catalog_removals SET state=%s,
+                    scan_attempts=scan_attempts+1,last_error=%s,
+                    scan_retry_at=CASE WHEN %s THEN now()+interval '5 minutes' END,
+                    updated_at=now() WHERE id=%s""", (state, label, retry, job['id']))
             results.append({'id': job['id'], 'state': state})
     return results

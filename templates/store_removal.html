@@ -12,7 +12,15 @@
     {% for job in catalog_jobs %}
     <div class="card">
         <strong>{{ job.store_name }}</strong>
-        <p>{{ {'scanning':'Підрахунок', 'ready':'Очікує підтвердження', 'queued':'Видалення в черзі', 'done':'Завершено', 'review':'Потрібна перевірка в Prom.ua', 'cancelled':'Зупинено'}[job.state] }} · {{ job.total }} позицій · видалено {{ job.processed }}</p>
+        <p>{{ {'scanning':'Підрахунок', 'ready':'Очікує підтвердження', 'queued':'Видалення в черзі', 'done':'Завершено', 'review':'Підрахунок або видалення зупинилося', 'cancelled':'Зупинено'}[job.state] }} · {{ job.total }} позицій · видалено {{ job.processed }}</p>
+        {% if job.last_error %}<p class="muted">Відповідь Prom.ua: {{ job.last_error }}{% if job.state == 'scanning' %} · буде повторна спроба{% endif %}</p>{% endif %}
+        {% if job.state == 'review' and job.last_id is not none %}
+        <form method="post">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="job_id" value="{{ job.id }}">
+            <button name="action" value="catalog_resume">Продовжити підрахунок</button>
+        </form>
+        {% endif %}
         {% if job.state == 'ready' %}
         <form method="post">
             <input type="hidden" name="csrf" value="{{ csrf }}">
