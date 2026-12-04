@@ -1,5 +1,7 @@
 """Screenshot-to-channel posting for the Telegram store."""
+import base64
 from contextlib import closing
+from io import BytesIO
 from hashlib import sha256
 import json
 import os
@@ -9,12 +11,12 @@ from secrets import token_hex
 from flask import Blueprint, current_app, jsonify, render_template, request, session
 import httpx
 from itsdangerous import BadSignature, URLSafeTimedSerializer
+from PIL import Image
 import psycopg2
 from psycopg2.extras import RealDictCursor
 
 import ai_import
 import marketplace_pricing
-from olx_screenshots import photo_urls
 from publish_queue import amount, positive
 
 MANAGER = 'https://t.me/mad3r_29'
@@ -50,13 +52,14 @@ def quote(cur, form):
     }, config))
 
 
-def send(destination_settings, images, urls, message):
+def send(destination_settings, images, message):
     token, channel = destination_settings
     files = {f'image{i}': (f'image{i}.jpg', data, 'image/jpeg') for i, data in enumerate(images)}
-    media = [f'attach://{key}' for key in files] + urls
+    media = [f'attach://{key}' for key in files]
     if len(media) == 1:
         method = 'sendPhoto'
-        data = {'chat_id': channel, 'photo': media[0], 'caption': message}
+        files = {'photo': files['image0']}
+        data = {'chat_id': channel, 'caption': message}
     else:
         method = 'sendMediaGroup'
         album = [{'type': 'photo', 'media': value} for value in media]
@@ -66,6 +69,33 @@ def send(destination_settings, images, urls, message):
     response.raise_for_status()
     if response.json().get('ok') is not True:
         raise ValueError('Telegram did not confirm delivery')
+
+
+def crop_photos(images, boxes):
+    crops = []
+    seen = set()
+    for box in boxes:
+        index, left, top, right, bottom = (
+            box[key] for key in ('image', 'left', 'top', 'right', 'bottom')
+        )
+        if not (0 <= index < len(images) and 0 <= left < right <= 1000 and 0 <= top < bottom <= 1000):
+            continue
+        with Image.open(BytesIO(images[index])) as image:
+            width, height = image.size
+            crop = image.crop((left * width // 1000, top * height // 1000,
+                               right * width // 1000, bottom * height // 1000))
+            if min(crop.size) < 80 or max(crop.size) > 20 * min(crop.size):
+                continue
+            data = BytesIO()
+            crop.save(data, format='JPEG', quality=90)
+        photo = data.getvalue()
+        digest = sha256(photo).hexdigest()
+        if digest not in seen:
+            crops.append(photo)
+            seen.add(digest)
+        if len(crops) == PHOTO_LIMIT:
+            break
+    return crops
 
 
 def serializer():
@@ -94,10 +124,16 @@ def register(app, get_db):
             if not 1 <= len(files) <= ai_import.SCREENSHOT_LIMIT:
                 raise ValueError(f'Додайте від 1 до {ai_import.SCREENSHOT_LIMIT} скриншотів одного товару.')
             images = [ai_import.normalized_image(file) for file in files]
-            result, _ = ai_import.analyze_images(images, sizes_only=True)
+            result, _ = ai_import.analyze_images(images, telegram=True)
+            photos = crop_photos(images, result['photos'])
+            if not photos:
+                raise ValueError('Фото товару не вдалося виділити. Спробуйте скриншот, де добре видно фото товару.')
             hashes = sorted({sha256(image).hexdigest() for image in images})
             fingerprint = sha256(''.join(hashes).encode()).hexdigest()
-            return jsonify(sizes=result['sizes'], source=serializer().dumps(fingerprint))
+            source = serializer().dumps({'fingerprint': fingerprint,
+                                         'photos': [sha256(photo).hexdigest() for photo in photos]})
+            return jsonify(sizes=result['sizes'], source=source,
+                           photos=[base64.b64encode(photo).decode('ascii') for photo in photos])
         except (ValueError, ai_import.ImportErrorMessage) as error:
             return jsonify(error=str(error)), 400
 
@@ -123,11 +159,14 @@ def register(app, get_db):
             except BadSignature:
                 raise ValueError('Спочатку розпізнайте розміри зі скриншота.') from None
             uploads = request.files.getlist('photos')
-            urls = photo_urls(form.get('photo_urls', ''))
-            if not 1 <= len(uploads) + len(urls) <= PHOTO_LIMIT:
-                raise ValueError(f'Додайте від 1 до {PHOTO_LIMIT} чистих фото або HTTPS-посилань.')
-            images = [ai_import.normalized_image(file) for file in uploads]
-            post_id = sha256(f'{settings[1].lower()}:{source}'.encode()).hexdigest()
+            if not isinstance(source, dict) or not 1 <= len(uploads) <= PHOTO_LIMIT:
+                raise ValueError('Повторіть розпізнавання фото зі скриншота.')
+            images = [upload.stream.read(ai_import.FILE_LIMIT + 1) for upload in uploads]
+            if any(len(image) > ai_import.FILE_LIMIT for image in images) or [
+                sha256(image).hexdigest() for image in images
+            ] != source['photos']:
+                raise ValueError('Фото змінилися. Повторіть розпізнавання зі скриншота.')
+            post_id = sha256(f"{settings[1].lower()}:{source['fingerprint']}".encode()).hexdigest()
             with closing(get_db()) as conn, conn:
                 with conn.cursor() as cur:
                     cur.execute("""INSERT INTO autopost_ai.telegram_posts (id,status) VALUES (%s,'sending')
@@ -139,7 +178,7 @@ def register(app, get_db):
                         return jsonify(error='Допис уже відправляється або потребує перевірки в каналі.'), 409
                 conn.commit()
                 try:
-                    send(settings, images, urls, message)
+                    send(settings, images, message)
                     status = 'published'
                 except httpx.HTTPStatusError as error:
                     if 400 <= error.response.status_code < 500:

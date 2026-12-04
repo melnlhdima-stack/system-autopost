@@ -5,7 +5,7 @@
     <input name="csrf" type="hidden" value="{{ csrf }}">
     <div class="fields">
         <label>Скриншоти одного товару<input name="screenshots" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label>
-        <p><button type="button" id="telegram-read">Розпізнати розміри</button></p>
+        <p><button type="button" id="telegram-read">Розпізнати фото й розміри</button></p>
         <label>Розміри<input name="sizes" maxlength="200" required placeholder="S M L XL XXL"></label>
         <label>Закупівельна ціна, грн<input name="purchase_price" type="number" min="0.01" max="99999999.99" step="0.01" required></label>
         <label>Постачальник<select name="supplier_id" required>
@@ -16,9 +16,8 @@
             <option value="">Оберіть категорію</option>
             {% for key, group in groups.items() %}<option value="{{ key }}">{{ group[0] }}</option>{% endfor %}
         </select></label>
-        <label>Чисті фото товару<input name="photos" type="file" multiple accept="image/jpeg,image/png,image/webp"></label>
-        <label>HTTPS-посилання на фото<textarea name="photo_urls" placeholder="Одне посилання на рядок"></textarea></label>
     </div>
+    <div id="telegram-photos" class="gallery"></div>
     <p>Менеджер <a href="{{ manager }}">@mad3r_29</a></p>
     <p class="form-actions">
         <button type="submit">Попередній перегляд</button>
