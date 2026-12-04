@@ -163,5 +163,5 @@ def run_due(get_db):
             cur.execute("""UPDATE autopost_ai.store_removals SET state=%s,updated_at=now()
                 WHERE market=%s AND account_id=%s AND item_id=%s""",
                 (state, row['market'], row['account_id'], row['item_id']))
-            results.append({"market": row["market"], "item_id": row["item_id"], "status": state})
+            results.append({"market": row["market"], "item_id": row["item_id"], "state": state})
     return results
