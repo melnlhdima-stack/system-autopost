@@ -21,6 +21,7 @@ import supplier_sync
 import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
+import prom_csv_export
 import rozetka
 import kasta
 import marketplace_pricing
@@ -430,6 +431,32 @@ def prom_prices(supplier_id):
     return render_template('index.html', page='prom-prices', feed=feed, supplier_id=supplier_id,
                            products=rows[:50], screenshots=screenshots, page_no=page,
                            has_next=len(rows)>50, csrf=session['csrf'])
+
+
+@app.get('/prom/feeds/<int:supplier_id>/import.csv')
+def prom_supplier_import_csv(supplier_id):
+    try:
+        with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute("""SELECT f.token,s.name FROM autopost_ai.prom_supplier_feeds f
+                JOIN public.suppliers s ON s.id=f.supplier_id
+                WHERE f.supplier_id=%s AND s.active IS TRUE""", (supplier_id,))
+            feed = cur.fetchone()
+        if not feed:
+            abort(404)
+        token = feed['token']
+        xml = prom_supplier_feeds.read_feed(
+            get_db, token, lambda product_id, version: url_for(
+                'prom_supplier_cover', token=token, product_id=product_id, version=version,
+                _external=True, _scheme='https'))
+        if not xml:
+            abort(409, description='Фід ще не містить готових для імпорту товарів.')
+        payload = prom_csv_export.build(xml, feed['name'])
+    except (psycopg2.Error, RuntimeError, ValueError) as exc:
+        app.logger.warning('Prom CSV export unavailable: %s', type(exc).__name__)
+        abort(503)
+    return Response(payload, mimetype='text/csv',
+                    headers={'Content-Disposition': f'attachment; filename="prom-supplier-{supplier_id}.csv"',
+                             'Cache-Control': 'no-store'})
 
 
 @app.get('/prom/feeds/<token>.xml')

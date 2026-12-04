@@ -58,7 +58,7 @@
         <button>{{ 'Зберегти налаштування' if supplier.token else 'Створити посилання' }}</button>
     </form>
     {% if supplier.token %}
-    <p><a href="{{ url_for('prom_prices', supplier_id=supplier.id) }}">Ціни й товари фіда</a></p>
+    <p><a href="{{ url_for('prom_prices', supplier_id=supplier.id) }}">Ціни й товари фіда</a> · <a href="{{ url_for('prom_supplier_import_csv', supplier_id=supplier.id) }}">CSV з нотатками постачальника</a></p>
     <label>URL для імпорту в Prom.ua
         <input type="url" readonly value="{{ url_for('prom_supplier_feed', token=supplier.token, _external=True, _scheme='https') }}">
     </label>
