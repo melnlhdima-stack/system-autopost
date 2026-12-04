@@ -16,6 +16,7 @@ import operations
 import olx_auth
 import olx_screenshots
 import telegram_posts
+import store_removal
 import supplier_sync
 import prom_export
 import prom_photo_frames
@@ -1175,6 +1176,7 @@ marketplace_pricing_views.register(app, lambda: get_db())
 prom_multi_views.register(app, lambda: get_db())
 olx_screenshots.register(app, lambda: get_db())
 telegram_posts.register(app, lambda: get_db())
+store_removal.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
 
