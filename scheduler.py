@@ -11,6 +11,7 @@ import prom_supplier_feeds
 import prom_store_jobs
 import prom_bulk_discounts
 import store_removal
+import prom_catalog_removal
 import prom_sales_agent
 import marketplace_sales_agent
 import epicentr
@@ -35,6 +36,7 @@ def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed)
             ('publications',lambda:publish_queue.run_due(factory,limit=10)),
             ('maintenance',lambda:olx_maintenance.run_due(factory)),
             ('reconciliation',lambda:publish_queue.reconcile_due(factory)),
+            ('prom_catalog_removal',lambda:prom_catalog_removal.run_due(factory)),
             ('store_removal',lambda:store_removal.run_due(factory)),
             ('prom_bulk_discounts',lambda:prom_bulk_discounts.run_pending(factory)),
             ('prom_stores',lambda:prom_store_jobs.run_pending(factory)),
