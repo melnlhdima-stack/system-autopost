@@ -1130,14 +1130,15 @@ def parse_feed(data, supplier):
         parent = stack[-1] if stack else None
         if parent is None:
             continue
-        if o.tag == 'category' and parent.tag == 'categories':
+        if o.tag == 'category' and parent.tag in ('categories', 'catalog'):
             categories[o.get('id')] = (o.text or '').strip()
             parent.remove(o)
             continue
-        if o.tag != 'offer' or parent.tag != 'offers':
+        easy_drop = o.tag == 'item' and parent.tag == 'items' and len(stack) == 2 and stack[0].tag == 'shop'
+        if not easy_drop and (o.tag != 'offer' or parent.tag != 'offers'):
             continue
         if len(result) == 30000:
-            raise ValueError('Очікується YML/XML з 1–30000 offer.')
+            raise ValueError('Очікується YML/XML з 1–30000 позицій (offers/offer або shop/items/item).')
         parent.remove(o)
         def val(*keys):
             return next((o.findtext(k).strip() for k in keys if o.findtext(k) and o.findtext(k).strip()), '')
@@ -1147,12 +1148,12 @@ def parse_feed(data, supplier):
         if not eid or not title or eid in seen or currency.upper() not in ('UAH','ГРН'):
             raise ValueError('Некоректний ID, назва, дубль ID або валюта не UAH.')
         seen.add(eid)
-        price = Decimal(val('price').replace(',','.'))
+        price = Decimal(val('priceuah' if easy_drop else 'price').replace(',','.'))
         if not price.is_finite() or price<=0:
             raise ValueError('Некоректна ціна товару.')
         sale = price + (Decimal(supplier['markup_fixed'] or 0) if supplier['markup_type']=='fixed' else price*Decimal(supplier['markup_percent'] or 0)/100)
         qty_text = val('quantity_in_stock','quantity','stock_quantity')
-        raw_available = o.get('available', '').strip().lower()
+        raw_available = (o.get('available') or (val('available') if easy_drop else '')).strip().lower()
         if raw_available not in ('','true','1','yes','false','0','no'):
             raise ValueError('Некоректна ознака наявності.')
         available = raw_available in ('true','1','yes') if raw_available else None
@@ -1161,11 +1162,11 @@ def parse_feed(data, supplier):
             raise ValueError('Некоректний залишок.')
         if qty == 0: available=False
         if available is None and qty is not None and qty>0: available=True
-        images = [(n.text or '').strip() for n in o.findall('picture') if (n.text or '').strip().startswith(('https://','http://'))]
+        images = [(n.text or '').strip() for n in o.findall('image' if easy_drop else 'picture') if (n.text or '').strip().startswith(('https://','http://'))]
         attrs = {n.get('name'): (n.text or '').strip() for n in o.findall('param') if n.get('name')}
         result.append((supplier['id'],eid,val('vendorCode','sku','article'),title,val('description_ua','description'),val('categoryId'),val('vendor','brand'),price,sale.quantize(Decimal('.01'),rounding=ROUND_HALF_UP),'UAH',qty,available,Json(images),Json(attrs),val('url')))
     if not result:
-        raise ValueError('Очікується YML/XML з 1–30000 offer.')
+        raise ValueError('Очікується YML/XML з 1–30000 позицій (offers/offer або shop/items/item).')
     return [row[:5] + (categories.get(row[5], row[5]),) + row[6:] for row in result]
 
 
