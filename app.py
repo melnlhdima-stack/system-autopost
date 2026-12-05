@@ -379,15 +379,37 @@ def prom_prices(supplier_id):
     page = min(10000, max(1, request.args.get('p', 1, type=int)))
     try:
         with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""SELECT f.markup_percent,f.markup_fixed,s.name
+            cur.execute("""SELECT f.markup_percent,f.markup_fixed,s.name,f.import_categories
                 FROM autopost_ai.prom_supplier_feeds f JOIN public.suppliers s ON s.id=f.supplier_id
                 WHERE f.supplier_id=%s AND s.active IS TRUE""", (supplier_id,))
             feed = cur.fetchone()
             if not feed:
                 abort(404)
+            category_field = prom_supplier_feeds.CATEGORY
+            cur.execute(f"""SELECT category,count(*) AS total FROM (
+                SELECT {category_field} AS category FROM (
+                    SELECT id,category FROM public.products
+                    WHERE supplier_id=%s AND COALESCE(external_id,'') NOT LIKE 'ai-%%' AND currency='UAH'
+                    UNION ALL
+                    SELECT p.id,p.category FROM autopost_ai.prom_feed_products a
+                    JOIN public.products p ON p.id=a.product_id
+                    WHERE a.supplier_id=%s AND p.external_id LIKE 'ai-%%' AND p.currency='UAH'
+                ) p
+            ) categories GROUP BY category ORDER BY category""", (supplier_id, supplier_id))
+            categories = {row['category']: row['total'] for row in cur.fetchall()}
+            for name in feed['import_categories'] or ():
+                categories.setdefault(name, 0)
             if request.method == 'POST':
                 action = request.form.get('action')
-                if action == 'markup':
+                if action in ('select_categories', 'all_categories'):
+                    selected = None
+                    if action == 'select_categories':
+                        selected = sorted(set(request.form.getlist('categories')))
+                        if not selected or any(name not in categories for name in selected):
+                            raise ValueError('Позначте хоча б одну категорію зі списку.')
+                    cur.execute("""UPDATE autopost_ai.prom_supplier_feeds SET import_categories=%s
+                        WHERE supplier_id=%s""", (selected, supplier_id))
+                elif action == 'markup':
                     raw_percent = request.form.get('markup_percent', '').strip()
                     percent = operations.number(raw_percent, '10000') if raw_percent else None
                     fixed = operations.number(request.form.get('markup_fixed') or '0')
@@ -429,7 +451,7 @@ def prom_prices(supplier_id):
         app.logger.warning('Prom prices unavailable: %s', type(exc).__name__)
         abort(503)
     return render_template('index.html', page='prom-prices', feed=feed, supplier_id=supplier_id,
-                           products=rows[:50], screenshots=screenshots, page_no=page,
+                           products=rows[:50], screenshots=screenshots, categories=categories, page_no=page,
                            has_next=len(rows)>50, csrf=session['csrf'])
 
 

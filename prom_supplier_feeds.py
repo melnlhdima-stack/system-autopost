@@ -12,6 +12,8 @@ from prom_export import build_feed
 from prom_photo_frames import cover_source, revision
 from prom_import_builder import CONTENT_VERSION, PromContentError, enrich_product_with_ai
 
+CATEGORY = "COALESCE(NULLIF(btrim(p.category), ''), 'Товари')"
+
 PRODUCTS = """
     SELECT p.id,p.sku,p.title,p.description,p.brand,p.category,price.sale_price,p.currency,
            p.quantity,p.available,p.images,p.attributes,p.external_id,
@@ -40,11 +42,13 @@ PRODUCTS = """
 
 def read_feed(get_db, token, cover_url=None):
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT supplier_id,photo_frame,photo_badges FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
+        cur.execute("SELECT supplier_id,photo_frame,photo_badges,import_categories FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
         config = cur.fetchone()
         if not config:
             return None
-        cur.execute(PRODUCTS + " AND f.token=%s AND c.payload IS NOT NULL AND price.sale_price>0 ORDER BY p.id", (token,))
+        cur.execute(PRODUCTS + f""" AND f.token=%s AND c.payload IS NOT NULL AND price.sale_price>0
+            AND (f.import_categories IS NULL OR {CATEGORY} = ANY(f.import_categories))
+            ORDER BY p.id""", (token,))
         products = marketplace_pricing.apply(cur, 'prom', config['supplier_id'], cur.fetchall())
     if cover_url and config['photo_frame'] != 'off':
         for product in products:
