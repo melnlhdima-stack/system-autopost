@@ -132,7 +132,7 @@ def register(app, get_db):
             fingerprint = sha256(''.join(hashes).encode()).hexdigest()
             source = serializer().dumps({'fingerprint': fingerprint,
                                          'photos': [sha256(photo).hexdigest() for photo in photos]})
-            return jsonify(sizes=result['sizes'], source=source,
+            return jsonify(sizes=result['sizes'], purchase_price=result['purchase_price'], source=source,
                            photos=[base64.b64encode(photo).decode('ascii') for photo in photos])
         except (ValueError, ai_import.ImportErrorMessage) as error:
             return jsonify(error=str(error)), 400

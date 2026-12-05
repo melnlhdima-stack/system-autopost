@@ -21,7 +21,10 @@
     }
 
     form.addEventListener('input', event => {
-        if (event.target.name === 'screenshots') clearPhotos();
+        if (event.target.name === 'screenshots') {
+            clearPhotos();
+            form.elements.purchase_price.value = '';
+        }
         invalidate();
     });
 
@@ -70,7 +73,13 @@
             });
             source = result.source;
             form.elements.sizes.value = result.sizes;
-            feedback.textContent = result.sizes ? 'Фото й розміри розпізнано.' : 'Фото розпізнано. Укажіть розміри вручну.';
+            form.elements.purchase_price.value = result.purchase_price || '';
+            const missing = [];
+            if (!result.sizes) missing.push('розміри');
+            if (!result.purchase_price) missing.push('закупівельну ціну');
+            feedback.textContent = missing.length
+                ? `Фото розпізнано. Укажіть вручну: ${missing.join(' і ')}.`
+                : 'Фото, розміри й закупівельну ціну розпізнано.';
         });
     };
 

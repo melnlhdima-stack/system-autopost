@@ -5,7 +5,7 @@
     <input name="csrf" type="hidden" value="{{ csrf }}">
     <div class="fields">
         <label>Скриншоти одного товару<input name="screenshots" type="file" accept="image/jpeg,image/png,image/webp" multiple required></label>
-        <p><button type="button" id="telegram-read">Розпізнати фото й розміри</button></p>
+        <p><button type="button" id="telegram-read">Розпізнати фото, розміри й ціну</button></p>
         <label>Розміри<input name="sizes" maxlength="200" required placeholder="S M L XL XXL"></label>
         <label>Закупівельна ціна, грн<input name="purchase_price" type="number" min="0.01" max="99999999.99" step="0.01" required></label>
         <label>Постачальник<select name="supplier_id" required>
