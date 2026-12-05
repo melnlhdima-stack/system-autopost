@@ -7,6 +7,20 @@
 <div class="{{ 'status' if category=='ok' else 'error' }}" role="status">{{ message }}</div>
 {% endfor %}
 <form class="card" method="post">
+    <h3>Категорії для імпорту</h3>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <p>{{ 'Весь каталог' if feed.import_categories is none else 'Вибрані категорії' }} · застосовується до YML і CSV цього постачальника.</p>
+    {% for name,total in categories.items() %}
+    <label class="check"><input type="checkbox" name="categories" value="{{ name }}"
+        {{ 'checked' if feed.import_categories is not none and name in feed.import_categories else '' }}>
+        {{ name }} ({{ total }})</label>
+    {% else %}<p>Імпортуйте товари постачальника, щоб побачити категорії.</p>{% endfor %}
+    <p class="form-actions">
+        {% if categories %}<button name="action" value="select_categories">Зберегти вибрані категорії</button>{% endif %}
+        {% if feed.import_categories is not none %}<button name="action" value="all_categories" class="secondary">Імпортувати весь каталог</button>{% endif %}
+    </p>
+</form>
+<form class="card" method="post">
     <h3>Націнка для товарів постачальника</h3>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="action" value="markup">
