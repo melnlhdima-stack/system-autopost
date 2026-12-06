@@ -23,7 +23,7 @@
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="token" value="{{ combined_token }}">
         <p>Познач категорії для XML. Порожнє поле категорії використовує правило постачальника. Якщо прибуток не задано, у XML передається ціна джерела. Вкажи 0 грн, щоб врахувати лише комісію.</p>
-        {% for source, label in [('1','EasyDrop 1'),('2','EasyDrop 2'),('3','MyDrop 1'),('4','MyDrop 2')] %}
+        {% for source, label, source_categories in source_groups %}
         <details open>
             <summary>{{ label }}</summary>
             {% set rule = suppliers.get(source, {}) %}
@@ -32,7 +32,7 @@
             <table>
                 <thead><tr><th>Категорія</th><th>Комісія, %</th><th>Цільовий прибуток, грн</th></tr></thead>
                 <tbody>
-                {% for identifier, name, count in combined_categories if identifier.startswith(source) %}
+                {% for identifier, name, count in source_categories %}
                     {% set rule = rules.get(identifier, {}) %}
                     <tr>
                         <td><label class="check"><input type="checkbox" name="categories" value="{{ identifier }}" {% if selected is none or identifier in selected %}checked{% endif %}> {{ name }} ({{ count }} в наявності)</label></td>
