@@ -39,6 +39,8 @@ def build_feed(products, portal_category_id=None):
         quantity = product['quantity']
         available = product['available'] is True and quantity != 0
         offer = SubElement(offers, 'offer', id=str(product['id']), available=str(available).lower())
+        if product.get('prom_group_id'):
+            offer.set('group_id', product['prom_group_id'])
         for tag, value in (
             ('name', enrichment.get('seo_title_ru', enrichment['seo_title']) if enrichment else product['title']),
             ('name_ua', enrichment['seo_title'] if enrichment else None),
