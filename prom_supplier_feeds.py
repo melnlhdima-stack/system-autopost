@@ -1,7 +1,10 @@
 """Scheduled Prom.ua enrichment and read-only supplier feeds."""
 import asyncio
-from collections import Counter
+from collections import Counter, defaultdict
 from contextlib import closing
+from hashlib import sha256
+import json
+import re
 import os
 
 from openai import AsyncOpenAI, RateLimitError
@@ -42,6 +45,47 @@ PRODUCTS = """
 """
 
 
+SIZE_VARIANT = re.compile(r'(?:X{0,3}[SLM]|[2-7]XL|[2-5][0-9](?:[.,][05])?)', re.I)
+
+
+def group_size_variants(products):
+    groups = defaultdict(list)
+    for product in products:
+        if (product['external_id'] or '').startswith('ai-'):
+            continue
+        attributes = product['attributes'] or {}
+        if not isinstance(attributes, dict):
+            continue
+        size = str(attributes.get('Розмір') or '').strip()
+        photo = cover_source(product['images'])
+        if not photo or not SIZE_VARIANT.fullmatch(size):
+            continue
+        other_attributes = {key: value for key, value in attributes.items() if key != 'Розмір'}
+        signature = json.dumps([
+            product['supplier_id'], product['category'],
+            ' '.join(product['title'].casefold().split()), photo,
+            product['description'], other_attributes,
+        ], ensure_ascii=False, sort_keys=True)
+        groups[signature].append((product, size))
+
+    for signature, variants in groups.items():
+        normalized_sizes = {size.upper().replace(',', '.') for _, size in variants}
+        if len(variants) < 2 or len(variants) != len(normalized_sizes):
+            continue
+        group_id = str(int.from_bytes(sha256(signature.encode()).digest()[:7], 'big') + 1)
+        main, size = variants[0]
+        common = main['prom_ai']
+        size_suffix = re.compile(r'[, ]+(?:розмір|размер)\s+' + re.escape(size) + r'(?![\w.,])', re.I)
+        names = {key: size_suffix.sub('', value).strip(' ,')
+                 for key, value in common.items() if key in ('seo_title', 'seo_title_ru')}
+        for product, variant_size in variants:
+            product['prom_group_id'] = group_id
+            product['size'] = variant_size.upper().replace(',', '.')
+            product['prom_ai'] = {**product['prom_ai'], **names,
+                                  'brand': common['brand'],
+                                  'characteristics': common['characteristics']}
+
+
 def read_feed(get_db, token, cover_url=None):
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("SELECT supplier_id,photo_frame,photo_badges,import_categories FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
@@ -52,6 +96,7 @@ def read_feed(get_db, token, cover_url=None):
             AND (f.import_categories IS NULL OR {CATEGORY} = ANY(f.import_categories))
             ORDER BY p.id""", (token,))
         products = marketplace_pricing.apply(cur, 'prom', config['supplier_id'], cur.fetchall())
+    group_size_variants(products)
     if cover_url and config['photo_frame'] != 'off':
         for product in products:
             source = cover_source(product['images'])
