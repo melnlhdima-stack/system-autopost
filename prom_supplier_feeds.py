@@ -13,6 +13,8 @@ from prom_photo_frames import cover_source, revision
 from prom_import_builder import CONTENT_VERSION, PromContentError, enrich_product_with_ai
 
 CATEGORY = "COALESCE(NULLIF(btrim(p.category), ''), 'Товари')"
+SELECTED_CATEGORY = f"(f.import_categories IS NULL OR {CATEGORY} = ANY(f.import_categories))"
+PENDING = "c.payload->>'content_version' IS DISTINCT FROM %s AND price.sale_price>0"
 
 PRODUCTS = """
     SELECT p.id,p.sku,p.title,p.description,p.brand,p.category,price.sale_price,p.currency,
@@ -85,10 +87,18 @@ async def enrich_pending(get_db, products, client):
 def run_pending(get_db, limit=100):
     if os.getenv('PROM_FEED_AI_ENABLED') != '1':
         return []
-    with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(PRODUCTS + f""" AND c.payload->>'content_version' IS DISTINCT FROM %s
-                    AND price.sale_price>0
-                    ORDER BY (f.import_categories IS NULL OR {CATEGORY} = ANY(f.import_categories)) DESC,
+    with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
+        cur.execute(f"""UPDATE autopost_ai.prom_supplier_feeds AS prioritized
+            SET priority_requested_at=NULL
+            WHERE prioritized.priority_requested_at IS NOT NULL
+              AND NOT EXISTS (
+                {PRODUCTS} AND f.supplier_id=prioritized.supplier_id
+                AND {SELECTED_CATEGORY} AND {PENDING}
+              )""", (str(CONTENT_VERSION),))
+        cur.execute(PRODUCTS + f""" AND {PENDING}
+                    ORDER BY CASE WHEN {SELECTED_CATEGORY} THEN f.priority_requested_at END
+                                 DESC NULLS LAST,
+                             {SELECTED_CATEGORY} DESC,
                              (c.payload IS NULL) DESC, p.id LIMIT %s""",
                     (str(CONTENT_VERSION), limit))
         products = cur.fetchall()

@@ -21,6 +21,21 @@
     </p>
 </form>
 <form class="card" method="post">
+    <h3>Черга підготовки фіда</h3>
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if pending %}
+    <p>Очікують підготовки: {{ pending }}.</p>
+    {% if feed.priority_requested_at %}
+    <p>Пріоритет увімкнено.</p>
+    <button name="action" value="cancel_priority" class="secondary">Скасувати пріоритет</button>
+    {% else %}
+    <button name="action" value="prioritize">Пріоритет фіда</button>
+    {% endif %}
+    {% else %}
+    <p>У черзі немає товарів цього фіда.</p>
+    {% endif %}
+</form>
+<form class="card" method="post">
     <h3>Націнка для товарів постачальника</h3>
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="action" value="markup">

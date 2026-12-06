@@ -379,7 +379,7 @@ def prom_prices(supplier_id):
     page = min(10000, max(1, request.args.get('p', 1, type=int)))
     try:
         with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-            cur.execute("""SELECT f.markup_percent,f.markup_fixed,s.name,f.import_categories
+            cur.execute("""SELECT f.markup_percent,f.markup_fixed,s.name,f.import_categories,f.priority_requested_at
                 FROM autopost_ai.prom_supplier_feeds f JOIN public.suppliers s ON s.id=f.supplier_id
                 WHERE f.supplier_id=%s AND s.active IS TRUE""", (supplier_id,))
             feed = cur.fetchone()
@@ -409,6 +409,13 @@ def prom_prices(supplier_id):
                             raise ValueError('Позначте хоча б одну категорію зі списку.')
                     cur.execute("""UPDATE autopost_ai.prom_supplier_feeds SET import_categories=%s
                         WHERE supplier_id=%s""", (selected, supplier_id))
+                elif action in ('prioritize', 'cancel_priority'):
+                    cur.execute("""UPDATE autopost_ai.prom_supplier_feeds
+                        SET priority_requested_at=CASE WHEN %s THEN now() END
+                        WHERE supplier_id=%s""", (action == 'prioritize', supplier_id))
+                    flash('Вибрані товари цього фіда отримали пріоритет у черзі.'
+                          if action == 'prioritize' else 'Пріоритет фіда скасовано.', 'ok')
+                    return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
                 elif action == 'markup':
                     raw_percent = request.form.get('markup_percent', '').strip()
                     percent = operations.number(raw_percent, '10000') if raw_percent else None
@@ -435,6 +442,11 @@ def prom_prices(supplier_id):
                     abort(400)
                 flash('Зміни для фіда Prom.ua збережено.', 'ok')
                 return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
+            cur.execute("SELECT count(*) AS total FROM (" + prom_supplier_feeds.PRODUCTS
+                        + f""" AND f.supplier_id=%s AND {prom_supplier_feeds.SELECTED_CATEGORY}
+                        AND {prom_supplier_feeds.PENDING}) pending""",
+                        (supplier_id, str(prom_supplier_feeds.CONTENT_VERSION)))
+            pending = cur.fetchone()['total']
             cur.execute(prom_supplier_feeds.PRODUCTS + ' AND f.supplier_id=%s ORDER BY p.id LIMIT 51 OFFSET %s',
                         (supplier_id, (page-1)*50))
             rows = marketplace_pricing.apply(cur, 'prom', supplier_id, cur.fetchall())
@@ -452,6 +464,7 @@ def prom_prices(supplier_id):
         abort(503)
     return render_template('index.html', page='prom-prices', feed=feed, supplier_id=supplier_id,
                            products=rows[:50], screenshots=screenshots, categories=categories, page_no=page,
+                           pending=pending,
                            has_next=len(rows)>50, csrf=session['csrf'])
 
 
