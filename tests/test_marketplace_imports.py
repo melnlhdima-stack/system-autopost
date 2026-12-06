@@ -3,7 +3,7 @@ import unittest
 from xml.etree.ElementTree import fromstring
 
 import kasta
-from marketplace_pricing import adjusted_price, group_for
+from marketplace_pricing import adjusted_price, catalog_rule_id, group_for
 
 
 class MarketplaceImportTests(unittest.TestCase):
@@ -14,6 +14,22 @@ class MarketplaceImportTests(unittest.TestCase):
         self.assertEqual(group_for('Взуття', 'Жіночі лофери'), 'loafer')
         self.assertEqual(adjusted_price(row, config), Decimal('1875.00'))
         self.assertEqual(adjusted_price(dict(row, manual_price=1200), config), Decimal('1200'))
+
+    def test_supplier_category_and_brand_rules_override_individual_fields(self):
+        row = {'purchase_price': Decimal('100'), 'sale_price': Decimal('120'),
+               'category': 'Сумки &amp; аксесуари', 'title': 'Сумка',
+               'brand': '', 'prom_ai': {'brand': ' Goyard '}}
+        config = {'commission': Decimal('20'), 'rules': {
+            'groups': {'bag': '20'},
+            'catalog_rules': {
+                catalog_rule_id('Сумки & аксесуари'): {'margin': '50', 'commission': '25'},
+                catalog_rule_id('Сумки & аксесуари', 'goyard'): {'margin': '80'},
+            },
+        }}
+        self.assertEqual(adjusted_price(row, config), Decimal('240.00'))
+        self.assertEqual(adjusted_price(dict(row, brand='Guess'), config), Decimal('200.00'))
+        self.assertEqual(adjusted_price(dict(row, category='Сумки'), config), Decimal('150.00'))
+        self.assertEqual(adjusted_price(dict(row, manual_price=Decimal('120')), config), Decimal('120'))
 
     def test_epicentr_uses_highest_matching_tier(self):
         config = {'commission': Decimal(10), 'rules': {'tiers': [['100', '20'], ['250', '40']]}}

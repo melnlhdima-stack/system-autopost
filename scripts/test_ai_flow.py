@@ -745,6 +745,20 @@ def main():
             assert set_price('markup', markup_percent='25', markup_fixed='10').status_code == 303
             offer = fromstring(c.get(path).data).find('./shop/offers/offer')
             assert offer.findtext('price') == '135.00'
+            from marketplace_pricing import catalog_rule_id
+            pricing_path = f'/import-pricing/prom?supplier_id={sid}'
+            category_key = catalog_rule_id(supplied['category'] or 'Товари')
+            margin_field = f'catalog_margin_{category_key}'
+            pricing_response = c.get(pricing_path, headers=credentials)
+            assert pricing_response.status_code == 200 and margin_field.encode() in pricing_response.data
+            pricing_form = dict(csrf='fixture-csrf', supplier_id=str(sid), commission='20')
+            assert c.post(pricing_path, headers=credentials,
+                          data={**pricing_form, margin_field: '60'}).status_code == 303
+            for importer_path in (path, f'/prom/feeds/{profile_token}.xml'):
+                first_offer = fromstring(c.get(importer_path).data).find('.//offer')
+                assert first_offer.findtext('price') == '200.00'
+            assert c.post(pricing_path, headers=credentials,
+                          data={**pricing_form, margin_field: ''}).status_code == 303
             assert set_price('product', product_id=str(supplied['id']), price='199.99').status_code == 303
             replacement_price = fixture_feed.replace(b'>100<', b'>300<')
             app.supplier_sync.sync_one(factory, lambda _: replacement_price, app.parse_feed, sid)
