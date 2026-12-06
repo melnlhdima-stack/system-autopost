@@ -625,7 +625,8 @@ def main():
     async def verify_prom_enrichment():
         with patch.object(app, 'get_db', side_effect=factory), app.app.test_request_context():
             product = app.read_product(1)
-        product.update(sku='AI-PROM-TEST', size='M')
+        image_url = 'https://example.com/product.jpg'
+        product.update(sku='AI-PROM-TEST', size='M', images=[image_url])
         result = dict(brand='', seo_title='Куртка зимова', keywords=', '.join(f'куртка {n}' for n in range(30)),
                       description_html='<p onclick="bad()">Тепла &amp; легка</p>',
                       characteristics={'Сезон': 'Зима', 'Матеріал': None})
@@ -645,6 +646,8 @@ def main():
         )
         assert first == second and create.await_count == 1
         assert create.await_args.kwargs['response_format']['type'] == 'json_schema'
+        image_part = create.await_args.kwargs['messages'][-1]['content'][1]
+        assert image_part['type'] == 'image_url' and image_part['image_url']['url'] == image_url
         refreshed = {**product, 'quantity': 3, 'available': True}
         payload = await prom_import_builder.build_import([refreshed], config)
         assert create.await_count == 1 and b'<![CDATA[<p>' in payload and b'onclick' not in payload
