@@ -86,8 +86,10 @@ def run_pending(get_db, limit=100):
     if os.getenv('PROM_FEED_AI_ENABLED') != '1':
         return []
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute(PRODUCTS + """ AND c.payload->>'content_version' IS DISTINCT FROM %s
-                    AND price.sale_price>0 ORDER BY p.id LIMIT %s""",
+        cur.execute(PRODUCTS + f""" AND c.payload->>'content_version' IS DISTINCT FROM %s
+                    AND price.sale_price>0
+                    ORDER BY (f.import_categories IS NULL OR {CATEGORY} = ANY(f.import_categories)) DESC,
+                             (c.payload IS NULL) DESC, p.id LIMIT %s""",
                     (str(CONTENT_VERSION), limit))
         products = cur.fetchall()
     if not products:

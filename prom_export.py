@@ -73,11 +73,11 @@ def build_feed(products, portal_category_id=None):
         if enrichment:
             sources = attributes if isinstance(attributes, dict) else {}
             screenshot = (product['external_id'] or '').startswith('ai-')
-            params = {
+            params = dict(enrichment['characteristics'])
+            params.update({
                 (AI_ATTRIBUTES.get(key) if screenshot else key): value.strip()
                 for key, value in sources.items() if isinstance(value, str) and value.strip()
-            }
-            params.update(enrichment['characteristics'])
+            })
             params.pop(None, None)
             size = next((value for value in (product.get('size'), sources.get('Розмір'),
                          sources.get('Розміри'), sources.get('sizes'), sources.get('size'))
