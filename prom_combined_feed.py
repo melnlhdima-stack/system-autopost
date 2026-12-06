@@ -8,6 +8,9 @@ from decimal import Decimal, InvalidOperation
 from marketplace_pricing import adjusted_price
 from gzip import compress, decompress
 from html import unescape
+from io import BytesIO
+from shutil import copyfileobj
+from tempfile import TemporaryFile
 import re
 from xml.etree import ElementTree as XML
 from zoneinfo import ZoneInfo
@@ -42,12 +45,47 @@ def stock(offer, available, quantity):
             node.text = value
 
 
-def serialize(root):
-    xml = XML.tostring(root, encoding='unicode')
-    return ('<?xml version="1.0" encoding="utf-8"?>\n' + xml).encode('utf-8')
+def offer_rows(payload, categories=None):
+    stack = []
+    for event, node in SafeXML.iterparse(BytesIO(payload), events=('start', 'end')):
+        if event == 'start':
+            stack.append(node)
+            continue
+        stack.pop()
+        if len(stack) != 3:
+            continue
+        parent = stack[-1]
+        if parent.tag == 'categories' and categories is not None:
+            categories.append(node)
+        if parent.tag == 'offers' and node.tag == 'offer':
+            yield node
+        parent.remove(node)
+
+
+def offer_xml(offer):
+    return XML.tostring(offer, encoding='utf-8', xml_declaration=False)
+
+
+def write_catalog(root, offers):
+    xml = XML.tostring(root, encoding='utf-8', xml_declaration=True)
+    start, end = xml.rsplit(b'<offers />', 1)
+    with TemporaryFile() as output:
+        output.write(start)
+        output.write(b'<offers>')
+        offers.seek(0)
+        copyfileobj(offers, output)
+        output.write(b'</offers>')
+        output.write(end)
+        output.seek(0)
+        return output.read()
 
 
 def merge(sources, previous=None):
+    with TemporaryFile() as offers:
+        return merge_to_file(sources, previous, offers)
+
+
+def merge_to_file(sources, previous, offers):
     now = datetime.now(ZoneInfo('Europe/Kyiv'))
     root = XML.Element('yml_catalog', date=now.strftime('%Y-%m-%d %H:%M'))
     shop = XML.SubElement(root, 'shop')
@@ -56,7 +94,7 @@ def merge(sources, previous=None):
     currencies = XML.SubElement(shop, 'currencies')
     XML.SubElement(currencies, 'currency', id='UAH', rate='1')
     categories = XML.SubElement(shop, 'categories')
-    offers = XML.SubElement(shop, 'offers')
+    XML.SubElement(shop, 'offers')
     category_ids = set()
     offer_ids = set()
     for source, data in enumerate(sources, 1):
@@ -128,17 +166,17 @@ def merge(sources, previous=None):
             if available not in ('true', 'false'):
                 raise ValueError('Invalid offer availability')
             stock(offer, available, quantity)
-            offers.append(offer)
+            offers.write(offer_xml(offer))
     if previous:
-        old = SafeXML.fromstring(previous)
-        for category in old.findall('./shop/categories/category'):
-            if category.get('id') not in category_ids:
-                categories.append(category)
-        for offer in old.findall('./shop/offers/offer'):
+        previous_categories = []
+        for offer in offer_rows(previous, previous_categories):
             if offer.get('id') not in offer_ids:
                 stock(offer, 'false', '0')
-                offers.append(offer)
-    return serialize(root)
+                offers.write(offer_xml(offer))
+        for category in previous_categories:
+            if category.get('id') not in category_ids:
+                categories.append(category)
+    return write_catalog(root, offers)
 
 
 def unpack_snapshot(payload):
@@ -167,13 +205,12 @@ def read_feed(get_db, download, token):
         return apply_settings(payload, settings)
 
 def category_rows(payload):
-    root = SafeXML.fromstring(payload)
-    counts = Counter(offer.findtext('categoryId') for offer in root.findall('./shop/offers/offer')
+    categories = []
+    counts = Counter(offer.findtext('categoryId') for offer in offer_rows(payload, categories)
                      if offer.get('available') == 'true')
-    categories = {node.get('id'): node for node in root.findall('./shop/categories/category')}
     return sorted(
         ((identifier, category.text or identifier, counts[identifier])
-         for identifier, category in categories.items()),
+         for category in categories for identifier in (category.get('id'),)),
         key=lambda row: (int(source_number(row[0])), row[1].casefold()),
     )
 
@@ -208,31 +245,32 @@ def read_settings(form, category_ids, supplier_count):
 def apply_settings(payload, settings):
     if not settings:
         return payload
-    root = SafeXML.fromstring(payload)
-    offers = root.find('./shop/offers')
+    original_categories = []
     selected = set(settings['categories'])
-    for offer in list(offers):
-        identifier = offer.findtext('categoryId')
-        if identifier not in selected:
-            offers.remove(offer)
-            continue
-        rule = settings['suppliers'].get(source_number(identifier), {}) | settings['rules'].get(identifier, {})
-        if 'margin' in rule:
-            price = offer.find('price')
-            cost = Decimal(price.text.replace(',', '.'))
-            config = {'commission': rule.get('commission', '0'),
-                      'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
-            price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
-    categories = root.find('./shop/categories')
-    by_id = {category.get('id'): category for category in categories}
-    required = set(selected)
-    for identifier in selected:
-        while identifier in by_id:
-            identifier = by_id[identifier].get('parentId')
-            if identifier is None or identifier in required:
-                break
-            required.add(identifier)
-    for identifier, category in by_id.items():
-        if identifier not in required:
-            categories.remove(category)
-    return serialize(root)
+    with TemporaryFile() as offers:
+        for offer in offer_rows(payload, original_categories):
+            identifier = offer.findtext('categoryId')
+            if identifier not in selected:
+                continue
+            rule = settings['suppliers'].get(source_number(identifier), {}) | settings['rules'].get(identifier, {})
+            if 'margin' in rule:
+                price = offer.find('price')
+                cost = Decimal(price.text.replace(',', '.'))
+                config = {'commission': rule.get('commission', '0'),
+                          'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
+                price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
+            offers.write(offer_xml(offer))
+        root = SafeXML.fromstring(payload.split(b'<offers>', 1)[0] + b'<offers /></shop></yml_catalog>')
+        categories = root.find('./shop/categories')
+        by_id = {category.get('id'): category for category in original_categories}
+        required = set(selected)
+        for identifier in selected:
+            while identifier in by_id:
+                identifier = by_id[identifier].get('parentId')
+                if identifier is None or identifier in required:
+                    break
+                required.add(identifier)
+        for category in list(categories):
+            if category.get('id') not in required:
+                categories.remove(category)
+        return write_catalog(root, offers)
