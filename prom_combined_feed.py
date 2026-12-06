@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from marketplace_pricing import adjusted_price
+from prom_combined_content import enrich_offer
 from gzip import compress, decompress
 from html import unescape
 from io import BytesIO
@@ -237,6 +238,7 @@ def read_settings(form, category_ids, supplier_count):
 
     return {
         'categories': sorted(selected),
+        'enrich_content': form.get('enrich_content') == 'yes',
         'suppliers': {source: rule(source) for source in map(str, range(1, supplier_count + 1))},
         'rules': {identifier: values for identifier in selected if (values := rule(identifier))},
     }
@@ -246,13 +248,23 @@ def apply_settings(payload, settings):
     if not settings:
         return payload
     original_categories = []
-    selected = set(settings['categories'])
+    selected = set(settings.get('categories', ()))
+    filter_categories = 'categories' in settings
+    enrich = settings.get('enrich_content', False)
+    category_lookup = {}
     with TemporaryFile() as offers:
         for offer in offer_rows(payload, original_categories):
             identifier = offer.findtext('categoryId')
-            if identifier not in selected:
+            if filter_categories and identifier not in selected:
                 continue
-            rule = settings['suppliers'].get(source_number(identifier), {}) | settings['rules'].get(identifier, {})
+            if enrich:
+                if not category_lookup:
+                    category_lookup = {category.get('id'): category for category in original_categories}
+                category = category_lookup.get(identifier)
+                parent = category_lookup.get(category.get('parentId')) if category is not None else None
+                enrich_offer(offer, category.text or '' if category is not None else '',
+                             parent.text or '' if parent is not None else '')
+            rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
             if 'margin' in rule:
                 price = offer.find('price')
                 cost = Decimal(price.text.replace(',', '.'))
@@ -271,6 +283,6 @@ def apply_settings(payload, settings):
                     break
                 required.add(identifier)
         for category in list(categories):
-            if category.get('id') not in required:
+            if filter_categories and category.get('id') not in required:
                 categories.remove(category)
         return write_catalog(root, offers)
