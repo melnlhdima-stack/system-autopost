@@ -6,6 +6,28 @@
 {% for category,message in get_flashed_messages(with_categories=true) %}
 <div class="{{ 'status' if category=='ok' else 'error' }}" role="status">{{ message }}</div>
 {% endfor %}
+<section class="card">
+    <h3>Посилання для магазинів Prom.ua</h3>
+    <p>Кожне посилання використовує категорії, ціни й залишки цього фіда. Формат змінює назву й опис.</p>
+    {% for link in store_links %}
+    <label>{{ link.name }} · {{ store_styles[link.style] }}
+        <input readonly value="{{ url_for('prom_supplier_feed', token=link.token, _external=True, _scheme='https') }}">
+    </label>
+    {% endfor %}
+    <form method="post">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <input type="hidden" name="action" value="create_store_feed">
+        <label>Назва магазину <input name="store_name" maxlength="100" required></label>
+        <label>Формат тексту
+            <select name="store_style" required>
+                {% for value,label in store_styles.items() %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+            </select>
+        </label>
+        <label>Вступ до опису українською <input name="intro_ua" maxlength="350"></label>
+        <label>Вступ до опису російською <input name="intro_ru" maxlength="350"></label>
+        <button>Створити посилання для магазину</button>
+    </form>
+</section>
 <form class="card" method="post">
     <h3>Категорії для імпорту</h3>
     <input type="hidden" name="csrf" value="{{ csrf }}">

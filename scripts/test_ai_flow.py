@@ -725,6 +725,19 @@ def main():
             prices_path = f'/prom/feeds/{sid}/prices'
             assert c.get(prices_path).status_code == 401
             assert c.get(prices_path, headers=credentials).status_code == 200
+            profile = dict(csrf='fixture-csrf', action='create_store_feed', store_name='Shop B',
+                           store_style='type', intro_ua='Інший вступ')
+            assert c.post(prices_path, headers=credentials, data=profile).status_code == 303
+            assert b'Shop B' in c.get(prices_path, headers=credentials).data
+            with closing(factory()) as conn, conn.cursor() as cur:
+                cur.execute('SELECT token FROM autopost_ai.prom_store_feed_links WHERE supplier_id=%s', (sid,))
+                profile_token = cur.fetchone()[0]
+            profile_xml = fromstring(c.get(f'/prom/feeds/{profile_token}.xml').data)
+            base_xml = fromstring(c.get(path).data)
+            assert [node.get('id') for node in profile_xml.findall('.//offer')] == [
+                node.get('id') for node in base_xml.findall('.//offer')]
+            assert 'Інший вступ' in profile_xml.findtext('.//description_ua')
+            assert 'Інший вступ' not in base_xml.findtext('.//description_ua')
             def set_price(action, **values):
                 return c.post(prices_path, headers=credentials,
                               data=dict(csrf='fixture-csrf', action=action, **values))
