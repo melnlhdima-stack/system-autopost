@@ -1,3 +1,4 @@
+{% from 'prom_combined_link.html' import xml_link %}
 <h1>Категорії та ціни об’єднаного фіда</h1>
 <p><a href="{{ url_for('prom_workspace') }}">До фідів Prom.ua</a></p>
 {% for category,message in get_flashed_messages(with_categories=true) %}
@@ -10,7 +11,10 @@
     <p>Об’єднаних фідів ще немає.</p>
     {% endfor %}
 {% else %}
-    <p><a href="{{ url_for('prom_combined_xml', token=combined_token) }}">XML для імпорту в Prom.ua</a></p>
+    <section class="card">
+        {{ xml_link(combined_token) }}
+    </section>
+    <script src="{{ url_for('static', filename='prom-feed-link.js') }}" defer></script>
     {% if combined_categories %}
     {% set selected = combined_settings.get('categories') %}
     {% set suppliers = combined_settings.get('suppliers', {}) %}

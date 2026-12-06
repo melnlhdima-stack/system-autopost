@@ -1,3 +1,4 @@
+{% from 'prom_combined_link.html' import xml_link %}
 {% macro frame_options(frame, checked) %}
     <fieldset>
         <legend>Оформлення головного фото</legend>
@@ -13,9 +14,20 @@
     </fieldset>
 {% endmacro %}
 <h1>Prom.ua</h1>
-<p><a href="{{ url_for('prom_combined_settings') }}">Категорії та ціни об’єднаних фідів</a></p>
+
 <p><a href="{{ url_for('import_pricing.workspace',marketplace='prom') }}">Ціни імпорту Prom.ua</a></p>
 {% for category,message in get_flashed_messages(with_categories=true) %}<div class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</div>{% endfor %}
+<section class="card" id="combined-feed-links">
+    <h2>Посилання на об’єднані фіди Prom.ua</h2>
+    {% for feed in combined_feeds %}
+        <h3>Фід {{ loop.index }} · постачальників {{ feed.supplier_count }}</h3>
+        {{ xml_link(feed.token) }}
+        <p><a href="{{ url_for('prom_combined_settings', token=feed.token) }}">Категорії та ціни</a></p>
+    {% else %}
+        <p>Об’єднаних фідів ще немає.</p>
+    {% endfor %}
+</section>
+{% if combined_feeds %}<script src="{{ url_for('static', filename='prom-feed-link.js') }}" defer></script>{% endif %}
 <section class="card">
     <h2>Додати товари до каталогу</h2>
     <p><a href="{{ url_for('suppliers') }}">Імпортувати XML/YML за посиланням постачальника</a></p>
