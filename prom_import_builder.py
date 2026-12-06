@@ -13,7 +13,7 @@ from tempfile import NamedTemporaryFile
 from openai import AsyncOpenAI, BadRequestError
 from psycopg2.extras import Json, RealDictCursor
 
-from prom_export import build_feed
+from prom_export import BRAND_UKRAINIAN, build_feed, ukrainian_brand_title
 from prom_photo_frames import cover_source
 
 CONTENT_VERSION = 6
@@ -33,10 +33,11 @@ CHARACTERISTICS = (
     'Заміри', 'Матеріал верху', 'Матеріал підкладки', 'Матеріал устілки',
     'Матеріал підошви', 'Висота підошви', 'Тип носка', 'Довжина устілки',
     'Ширина', 'Висота', 'Глибина', 'Об’єм', 'Вага', 'Кількість відділень',
-    'Ремінець', 'Фурнітура', 'Стан',
+    'Ремінець', 'Фурнітура', 'Стан', 'Форма', 'Тип носіння', 'Козирок',
+    'Наповнювач', 'Особливості тканини',
 )
 LOCALIZED_FIELDS = ('seo_title', 'keywords', 'description_html')
-FIELDS = ('brand', *LOCALIZED_FIELDS, *(f'{key}_ru' for key in LOCALIZED_FIELDS))
+FIELDS = ('brand', 'brand_uk', *LOCALIZED_FIELDS, *(f'{key}_ru' for key in LOCALIZED_FIELDS))
 SCHEMA = {
     'type': 'object',
     'properties': {
@@ -70,6 +71,9 @@ description_html заповни українською, поля з суфікс
 версіях, Burberry (Барберрі) українською і Burberry (Барберри) російською.
 Якщо усталеного кириличного варіанта немає, збережи офіційне написання.
 Для пошукових запитів використовуй обидва варіанти разом із типом товару.
+У brand_uk вкажи українське написання підтвердженого бренду, наприклад «Найк»,
+«Барберрі» або «Гоярд». Залиш порожнім, якщо бренд невідомий або вже українською.
+В українській назві вкажи обидві форми бренду, наприклад Nike (Найк).
 У назві спочатку вкажи точний тип виробу, стать (якщо
 підтверджена) і бренд у його оригінальному написанні. Далі додай модель, колір,
 матеріал, розмір і конкретну особливість крою чи застібки, якщо вони відомі.
@@ -102,7 +106,10 @@ description_html заповни українською, поля з суфікс
 для обсягу. Використовуй точні числа, одиниці та пропорції зі джерела.
 
 Заповни кожне застосовне поле characteristics відомим значенням з назви, опису
-або параметрів. Використовуй фото лише для визначення бренду. За назвою
+або параметрів. З фото можна визначити лише чітко видимі деталі самого товару,
+наприклад домінантний колір, капюшон, форму, ремінець або видиму блискавку.
+Для одягу, взуття й модних аксесуарів без зазначеної статі використовуй чоловічу
+за замовчуванням. Зберігай явно вказану стать. За назвою
 «Tech Fleece» не визначай склад і не вказуй утеплювач. Не підставляй матеріал,
 сезон, країну, розмір чи заміри з типової моделі. Невідомі або суперечливі
 значення залишай null."""
@@ -185,9 +192,15 @@ def normalize_language(data, suffix):
 
 
 def normalize(data, default_brand):
+    source_brand = data['brand'].strip()
+    brand = source_brand or default_brand
+    alias = BRAND_UKRAINIAN.get(brand.casefold(), data.get('brand_uk', '').strip()) if source_brand else ''
+    ukrainian = normalize_language(data, '')
+    ukrainian['seo_title'] = ukrainian_brand_title(ukrainian['seo_title'], brand, alias)
     return {
-        'brand': data['brand'].strip() or default_brand,
-        **normalize_language(data, ''),
+        'brand': brand,
+        'brand_uk': alias,
+        **ukrainian,
         **normalize_language(data, '_ru'),
         'content_version': CONTENT_VERSION,
         'characteristics': {
