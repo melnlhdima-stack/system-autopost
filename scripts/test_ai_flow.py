@@ -747,6 +747,11 @@ def main():
                             (screenshot_id, sid))
                 screenshot = cur.fetchone()
             assert screenshot['sale_price'] == 550 and screenshot['prom_ai'] is None
+            assert 'Пріоритет фіда'.encode() in c.get(prices_path, headers=credentials).data
+            assert set_price('prioritize').status_code == 303
+            assert 'Пріоритет увімкнено'.encode() in c.get(prices_path, headers=credentials).data
+            assert set_price('cancel_priority').status_code == 303
+            assert 'Пріоритет фіда'.encode() in c.get(prices_path, headers=credentials).data
             await app.prom_supplier_feeds.enrich_pending(factory, [screenshot], config['client'])
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
             screenshot_offer = next(offer for offer in offers if offer.get('id') == str(screenshot_id))
