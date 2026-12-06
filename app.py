@@ -365,13 +365,17 @@ def prom_workspace():
                           WHERE s.active IS TRUE AND s.source_type IN ('xml','yml') AND s.feed_url IS NOT NULL
                           ORDER BY s.name,s.id""")
             suppliers = cur.fetchall()
+            cur.execute("""SELECT token, cardinality(sources) AS supplier_count
+                           FROM autopost_ai.prom_combined_feeds
+                           ORDER BY refreshed_at DESC NULLS LAST, token""")
+            combined_feeds = cur.fetchall()
     except ValueError as exc:
         flash(str(exc), 'error')
         return redirect(url_for('prom_workspace'), code=303)
     except (psycopg2.Error, RuntimeError) as exc:
         app.logger.warning('Prom supplier workspace failed: %s', type(exc).__name__)
         return render_template('index.html', page='prom', feed_error=True), 503
-    return render_template('index.html', page='prom', feed_suppliers=suppliers, csrf=session['csrf'],
+    return render_template('index.html', page='prom', feed_suppliers=suppliers, combined_feeds=combined_feeds, csrf=session['csrf'],
                            photo_frames=prom_photo_frames.FRAMES, photo_badges=prom_photo_frames.BADGES)
 
 
