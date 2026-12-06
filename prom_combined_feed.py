@@ -42,6 +42,11 @@ def stock(offer, available, quantity):
             node.text = value
 
 
+def serialize(root):
+    xml = XML.tostring(root, encoding='unicode')
+    return ('<?xml version="1.0" encoding="utf-8"?>\n' + xml).encode('utf-8')
+
+
 def merge(sources, previous=None):
     now = datetime.now(ZoneInfo('Europe/Kyiv'))
     root = XML.Element('yml_catalog', date=now.strftime('%Y-%m-%d %H:%M'))
@@ -133,7 +138,7 @@ def merge(sources, previous=None):
             if offer.get('id') not in offer_ids:
                 stock(offer, 'false', '0')
                 offers.append(offer)
-    return XML.tostring(root, encoding='utf-8', xml_declaration=True)
+    return serialize(root)
 
 
 def unpack_snapshot(payload):
@@ -230,4 +235,4 @@ def apply_settings(payload, settings):
     for identifier, category in by_id.items():
         if identifier not in required:
             categories.remove(category)
-    return XML.tostring(root, encoding='utf-8', xml_declaration=True)
+    return serialize(root)
