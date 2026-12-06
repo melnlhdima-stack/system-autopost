@@ -6,6 +6,7 @@ from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from marketplace_pricing import adjusted_price
+from gzip import compress, decompress
 from html import unescape
 import re
 from xml.etree import ElementTree as XML
@@ -135,6 +136,13 @@ def merge(sources, previous=None):
     return XML.tostring(root, encoding='utf-8', xml_declaration=True)
 
 
+def unpack_snapshot(payload):
+    if payload is None:
+        return None
+    data = bytes(payload)
+    return decompress(data) if data.startswith(b'\x1f\x8b') else data
+
+
 def read_feed(get_db, download, token):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
         cur.execute("""SELECT sources, payload, refreshed_at > now() - interval '2 minutes', settings
@@ -142,14 +150,15 @@ def read_feed(get_db, download, token):
         row = cur.fetchone()
         if row is None:
             return None
-        sources, payload, fresh, settings = row
+        sources, snapshot, fresh, settings = row
+        payload = unpack_snapshot(snapshot)
         if payload is not None and fresh:
-            return apply_settings(bytes(payload), settings)
+            return apply_settings(payload, settings)
         with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
             feeds = list(pool.map(download, sources))
-        payload = merge(feeds, bytes(payload) if payload is not None else None)
+        payload = merge(feeds, payload)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
-                       WHERE token=%s""", (payload, token))
+                       WHERE token=%s""", (compress(payload, compresslevel=1), token))
         return apply_settings(payload, settings)
 
 def category_rows(payload):
