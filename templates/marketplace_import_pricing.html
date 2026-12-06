@@ -34,6 +34,36 @@
 {% if not config %}<p>Фід використовує 15% і цю шкалу за замовчуванням. Заповнено шкалу до 100 000 грн. Після 2 500 грн кожні 250 грн закупівельної ціни додають 25 грн до цільового прибутку.</p>{% endif %}
 {% else %}
 {% if commission_range %}<p>Комісія для одягу за твоїми даними: {{ commission_range[0] }}–{{ commission_range[1] }}%. Вкажи фактичну ставку категорії або залиш її порожньою для загальної ставки.</p>{% endif %}
+{% if marketplace == 'prom' %}
+<h2>Категорії постачальника</h2>
+{% set catalog_rules = rules.get('catalog_rules', {}) %}
+{% macro catalog_price_row(row, label) %}
+{% set rule = catalog_rules.get(row.key, {}) %}
+<tr>
+    <td>{{ label }} · {{ row.total }}</td>
+    <td><input name="catalog_commission_{{ row.key }}" aria-label="Комісія · {{ label }}" type="number" min="0" max="99.99" step=".01" value="{{ rule.get('commission', '') }}"></td>
+    <td><input name="catalog_margin_{{ row.key }}" aria-label="Чистий прибуток · {{ label }}" type="number" min="0" step=".01" value="{{ rule.get('margin', '') }}"></td>
+</tr>
+{% endmacro %}
+{% for category in catalog_categories %}
+<details>
+    <summary>{{ category.name }} · {{ category.total }} позицій{% if category.key in catalog_rules %} · Є правило{% endif %}</summary>
+    <div class="scroll"><table>
+        <thead><tr><th>Категорія або бренд</th><th>Комісія, %</th><th>Цільовий чистий прибуток, грн</th></tr></thead>
+        <tbody>
+            {{ catalog_price_row(category, 'Уся категорія · ' ~ category.name) }}
+            {% for brand in category.brands.values()|sort(attribute='name') %}
+                {{ catalog_price_row(brand, brand.name) }}
+            {% endfor %}
+        </tbody>
+    </table></div>
+</details>
+{% else %}
+<p>Після завантаження прайсу тут з’являться категорії постачальника.</p>
+{% endfor %}
+<p>Поле бренду має пріоритет над відповідним полем категорії. Порожнє поле успадковує загальне правило.</p>
+<details><summary>Загальні правила за типом товару</summary>
+{% endif %}
 <div class="scroll"><table>
 <thead><tr><th>Категорія</th><th>Комісія, %</th><th>Цільовий чистий прибуток, грн</th></tr></thead>
 <tbody>
@@ -43,6 +73,7 @@
 <td><input name="{{ key }}" aria-label="Чистий прибуток · {{ group[0] }}" type="number" min="0" step=".01" value="{{ rules.get('groups',{}).get(key,'') }}"></td></tr>
 {% endfor %}
 </tbody></table></div>
+{% if marketplace == 'prom' %}</details>{% endif %}
 {% endif %}
 <p>Ціна продажу враховує комісію майданчика. Порожні правила залишають поточну ціну. Ручна ціна Prom.ua має пріоритет.</p>
 <button>Зберегти правила</button>

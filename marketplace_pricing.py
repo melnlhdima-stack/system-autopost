@@ -1,5 +1,8 @@
 """Pricing for supplier imports, isolated by marketplace and supplier."""
 from decimal import Decimal, ROUND_CEILING
+from hashlib import sha256
+from html import unescape
+import json
 import re
 
 from pricing import number
@@ -63,6 +66,47 @@ def read(cur, marketplace, supplier_id):
     return cur.fetchone()
 
 
+def pricing_label(value):
+    return ' '.join(unescape(str(value or '')).split())
+
+
+def pricing_brand(row):
+    for value in (row.get('brand'), (row.get('prom_ai') or {}).get('brand')):
+        brand = pricing_label(value)
+        if brand.casefold() not in ('', 'власне виробництво', 'собственное производство',
+                                   'без бренду', 'постачальник', 'не бренд'):
+            return brand
+    return ''
+
+
+def catalog_rule_id(category, brand=''):
+    key = json.dumps([pricing_label(category).casefold(), pricing_label(brand).casefold()])
+    return sha256(key.encode()).hexdigest()
+
+
+def prom_catalog_rows(cur, supplier_id):
+    cur.execute("""SELECT p.category,p.brand,a.payload->>'brand' AS prepared_brand,count(*) AS total
+        FROM public.products p
+        LEFT JOIN autopost_ai.ai_enriched_products a
+          ON a.store_id='prom-feed:' || p.supplier_id::text
+         AND a.sku=COALESCE(NULLIF(btrim(p.sku),''),'catalog:' || p.id::text)
+        WHERE p.supplier_id=%s AND p.currency='UAH'
+          AND COALESCE(p.external_id,'') NOT LIKE 'ai-%%'
+        GROUP BY p.category,p.brand,a.payload->>'brand' ORDER BY p.category,p.brand""", (supplier_id,))
+    categories = {}
+    for row in cur.fetchall():
+        category = pricing_label(row['category']) or 'Товари'
+        key = catalog_rule_id(category)
+        section = categories.setdefault(key, dict(key=key, name=category, total=0, brands={}))
+        section['total'] += row['total']
+        brand = pricing_brand({'brand': row['brand'], 'prom_ai': {'brand': row['prepared_brand']}})
+        if brand:
+            brand_key = catalog_rule_id(category, brand)
+            entry = section['brands'].setdefault(brand_key, dict(key=brand_key, name=brand, total=0))
+            entry['total'] += row['total']
+    return sorted(categories.values(), key=lambda row: row['name'].casefold())
+
+
 def adjusted_price(row, config):
     if not config or row.get('manual_price') is not None or row.get('screenshot'):
         return row['sale_price']
@@ -71,10 +115,17 @@ def adjusted_price(row, config):
         return row['sale_price']
     rules = config['rules']
     group = row.get('pricing_group') or group_for(row.get('category'), row.get('title'))
+    catalog_rules = rules.get('catalog_rules', {})
     margin = rules.get('groups', {}).get(group)
-    commission = config['commission']
+    commission = Decimal(rules.get('group_commissions', {}).get(group, config['commission']))
+    if catalog_rules:
+        category = pricing_label(row.get('category')) or 'Товари'
+        brand = pricing_brand(row)
+        for key in [catalog_rule_id(category), *([catalog_rule_id(category, brand)] if brand else [])]:
+            rule = catalog_rules.get(key, {})
+            margin = rule.get('margin', margin)
+            commission = Decimal(rule.get('commission', commission))
     if margin is not None:
-        commission = Decimal(rules.get('group_commissions', {}).get(group, commission))
         target = cost + Decimal(margin)
     else:
         tiers = rules.get('tiers', [])
