@@ -84,7 +84,7 @@ async def enrich_pending(get_db, products, client):
                  failed=failed, failure_reasons=dict(errors))]
 
 
-def run_pending(get_db, limit=100):
+def run_pending(get_db, limit=300):
     if os.getenv('PROM_FEED_AI_ENABLED') != '1':
         return []
     with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
