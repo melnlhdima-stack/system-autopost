@@ -6,6 +6,7 @@ import json
 import re
 
 from pricing import number
+from prom_export import BRAND_UKRAINIAN
 
 EPICENTR_COMMISSION = Decimal("15.00")
 EPICENTR_PRESET = [
@@ -70,12 +71,28 @@ def pricing_label(value):
     return ' '.join(unescape(str(value or '')).split())
 
 
+PRICING_BRANDS = {
+    **{name: name for name in BRAND_UKRAINIAN},
+    **{name: name for name in ('balenciaga', 'bottega veneta', 'bvlgari', 'celine',
+                              'chanel', 'dolce & gabbana', 'fendi', 'gucci', 'hermes',
+                              'jacquemus', 'loewe', 'miu miu', 'prada', 'valentino')},
+    'christian dior': 'dior', 'hermès': 'hermes', 'd&g': 'dolce & gabbana',
+    'saint laurent': 'ysl', 'yves saint laurent': 'ysl', 'ysl': 'ysl',
+}
+BRAND_IN_TITLE = re.compile(
+    r'(?<!\w)(?:' + '|'.join(re.escape(name) for name in
+                              sorted(PRICING_BRANDS, key=len, reverse=True)) + r')(?!\w)', re.I)
+
+
 def pricing_brand(row):
-    for value in (row.get('brand'), (row.get('prom_ai') or {}).get('brand')):
+    source_title = pricing_label(row.get('title'))
+    detected = BRAND_IN_TITLE.search(source_title)
+    for value in (row.get('brand'), detected[0] if detected else '', (row.get('prom_ai') or {}).get('brand')):
         brand = pricing_label(value)
         if brand.casefold() not in ('', 'власне виробництво', 'собственное производство',
                                    'без бренду', 'постачальник', 'не бренд'):
-            return brand
+            canonical = PRICING_BRANDS.get(brand.casefold(), brand.casefold())
+            return canonical.upper() if canonical == 'ysl' else canonical.title()
     return ''
 
 
@@ -85,21 +102,22 @@ def catalog_rule_id(category, brand=''):
 
 
 def prom_catalog_rows(cur, supplier_id):
-    cur.execute("""SELECT p.category,p.brand,a.payload->>'brand' AS prepared_brand,count(*) AS total
+    cur.execute("""SELECT p.category,p.brand,p.title,a.payload->>'brand' AS prepared_brand,count(*) AS total
         FROM public.products p
         LEFT JOIN autopost_ai.ai_enriched_products a
           ON a.store_id='prom-feed:' || p.supplier_id::text
          AND a.sku=COALESCE(NULLIF(btrim(p.sku),''),'catalog:' || p.id::text)
         WHERE p.supplier_id=%s AND p.currency='UAH'
           AND COALESCE(p.external_id,'') NOT LIKE 'ai-%%'
-        GROUP BY p.category,p.brand,a.payload->>'brand' ORDER BY p.category,p.brand""", (supplier_id,))
+        GROUP BY p.category,p.brand,p.title,a.payload->>'brand' ORDER BY p.category,p.brand""", (supplier_id,))
     categories = {}
     for row in cur.fetchall():
         category = pricing_label(row['category']) or 'Товари'
         key = catalog_rule_id(category)
         section = categories.setdefault(key, dict(key=key, name=category, total=0, brands={}))
         section['total'] += row['total']
-        brand = pricing_brand({'brand': row['brand'], 'prom_ai': {'brand': row['prepared_brand']}})
+        brand = pricing_brand({'brand': row['brand'], 'title': row['title'],
+                               'prom_ai': {'brand': row['prepared_brand']}})
         if brand:
             brand_key = catalog_rule_id(category, brand)
             entry = section['brands'].setdefault(brand_key, dict(key=brand_key, name=brand, total=0))
