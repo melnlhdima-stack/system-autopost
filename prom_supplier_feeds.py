@@ -4,7 +4,7 @@ from collections import Counter
 from contextlib import closing
 import os
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, RateLimitError
 from psycopg2.extras import RealDictCursor
 
 import marketplace_pricing
@@ -74,14 +74,38 @@ async def enrich_pending(get_db, products, client):
             'semaphore': semaphore,
         })
 
-    results = await asyncio.gather(*(process(product) for product in products), return_exceptions=True)
-    errors = Counter(
-        str(result) if isinstance(result, PromContentError) else type(result).__name__
-        for result in results if isinstance(result, BaseException)
-    )
-    failed = sum(errors.values())
-    return [dict(status='error' if failed else 'success', enriched=len(results)-failed,
-                 failed=failed, failure_reasons=dict(errors))]
+    def reason(result):
+        if isinstance(result, RateLimitError):
+            if result.code in ('insufficient_quota', 'billing_hard_limit_reached'):
+                return result.code
+            return 'openai_rate_limit'
+        if isinstance(result, PromContentError):
+            return str(result)
+        return type(result).__name__
+
+    errors = Counter()
+    enriched = 0
+    attempted = 0
+    waited = False
+    for start in range(0, len(products), 10):
+        batch = products[start:start + 10]
+        results = await asyncio.gather(*(process(product) for product in batch), return_exceptions=True)
+        failures = Counter(reason(result) for result in results if isinstance(result, BaseException))
+        errors.update(failures)
+        attempted += len(batch)
+        enriched += len(batch) - sum(failures.values())
+        if failures['insufficient_quota'] or failures['billing_hard_limit_reached']:
+            break
+        if failures['openai_rate_limit']:
+            if waited:
+                break
+            if attempted < len(products):
+                waited = True
+                await asyncio.sleep(60)
+
+    return [dict(status='error' if errors else 'success', enriched=enriched,
+                 failed=sum(errors.values()), deferred=len(products)-attempted,
+                 failure_reasons=dict(errors))]
 
 
 def run_pending(get_db, limit=300):
