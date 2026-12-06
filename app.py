@@ -21,6 +21,7 @@ import supplier_sync
 import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
+import prom_combined_feed
 import prom_store_feed_copy
 import prom_csv_export
 import rozetka
@@ -68,7 +69,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_combined_xml', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -513,6 +514,24 @@ def prom_supplier_import_csv(supplier_id):
     return Response(payload, mimetype='text/csv',
                     headers={'Content-Disposition': f'attachment; filename="prom-supplier-{supplier_id}.csv"',
                              'Cache-Control': 'no-store'})
+
+
+@app.get('/prom/combined/<token>.xml')
+def prom_combined_xml(token):
+    from defusedxml.common import DefusedXmlException
+    from xml.etree.ElementTree import ParseError
+
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        abort(404)
+    try:
+        payload = prom_combined_feed.read_feed(
+            get_db, lambda url: download_feed(url, timeout=12, user_agent='Mozilla/5.0'), token)
+    except (psycopg2.Error, OSError, RuntimeError, ValueError, ParseError, DefusedXmlException) as exc:
+        app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
+        return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
+    if payload is None:
+        abort(404)
+    return Response(payload, mimetype='application/xml', headers={'Cache-Control': 'no-store'})
 
 
 @app.get('/prom/feeds/<token>.xml')
@@ -1100,7 +1119,8 @@ def bulk_edit_products():
     }))
 
 
-def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20, destination=None):
+def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20, destination=None,
+                  user_agent='SystemAutoPost/1.6'):
     # Admin-only public HTTPS sources; pin the resolved public IP to prevent DNS rebinding.
     import ipaddress, http.client, ssl
     u = urlsplit(url)
@@ -1117,7 +1137,7 @@ def download_feed(url, *, max_bytes=25 * 1024 * 1024, timeout=20, destination=No
         target = quote(u.path or '/', safe="/:@!$&'()*+,;=%")
         if u.query:
             target += '?' + quote(u.query, safe="/?:@!$&'()*+,;=%[]")
-        conn.request('GET', target, headers={'Accept-Encoding':'identity','User-Agent':'SystemAutoPost/1.6'})
+        conn.request('GET', target, headers={'Accept-Encoding':'identity','User-Agent':user_agent})
         response = conn.getresponse()
         if response.status != 200:
             raise ValueError('Джерело повернуло HTTP '+str(response.status)+' (редиректи не підтримуються).')
