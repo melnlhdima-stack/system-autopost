@@ -535,15 +535,16 @@ def prom_combined_settings():
                 return render_template('index.html', page='prom_combined_settings', combined_feeds=feeds)
             if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
                 abort(404)
-            cur.execute("SELECT payload, settings FROM autopost_ai.prom_combined_feeds WHERE token=%s", (token,))
+            cur.execute("SELECT payload, settings, sources FROM autopost_ai.prom_combined_feeds WHERE token=%s", (token,))
             row = cur.fetchone()
             if row is None:
                 abort(404)
-            payload, settings = row
+            payload, settings, sources = row
             categories = prom_combined_feed.category_rows(bytes(payload)) if payload else []
             if request.method == 'POST':
                 try:
-                    settings = prom_combined_feed.read_settings(request.form, {entry[0] for entry in categories})
+                    settings = prom_combined_feed.read_settings(
+                        request.form, {entry[0] for entry in categories}, len(sources))
                 except ValueError as exc:
                     flash(str(exc), 'error')
                 else:
@@ -554,8 +555,17 @@ def prom_combined_settings():
     except (psycopg2.Error, RuntimeError) as exc:
         app.logger.warning('Prom combined feed settings unavailable: %s', type(exc).__name__)
         abort(503)
+    source_groups = []
+    provider_counts = {}
+    for number, source_url in enumerate(sources, 1):
+        provider = {'easydrop.one': 'EasyDrop', 'backend.mydrop.com.ua': 'MyDrop'}.get(
+            urlsplit(source_url).hostname, 'Постачальник')
+        provider_counts[provider] = provider_counts.get(provider, 0) + 1
+        prefix = prom_combined_feed.source_prefix(number)
+        source_groups.append((str(number), f'{provider} {provider_counts[provider]}',
+                              [entry for entry in categories if entry[0].startswith(prefix)]))
     return render_template('index.html', page='prom_combined_settings', combined_token=token,
-                           combined_categories=categories, combined_settings=settings,
+                           combined_categories=categories, combined_settings=settings, source_groups=source_groups,
                            csrf=session['csrf'])
 
 

@@ -14,10 +14,21 @@ from zoneinfo import ZoneInfo
 from defusedxml import ElementTree as SafeXML
 
 
+MAX_SOURCES = 20
+
+
+def source_prefix(source):
+    return str(source) if source <= 4 else f'9{source:02}'
+
+
+def source_number(identifier):
+    return identifier[1:3].lstrip('0') if identifier.startswith('9') else identifier[0]
+
+
 def namespaced_id(source, value):
     if not re.fullmatch(r'[0-9]{1,16}', value or ''):
         raise ValueError('Invalid supplier identifier')
-    return f'{source}{value}'
+    return f'{source_prefix(source)}{value}'
 
 
 def stock(offer, available, quantity):
@@ -74,8 +85,15 @@ def merge(sources, previous=None):
                 offer.set('group_id', namespaced_id(source, offer.get('group_id')))
             category = offer.find('categoryId')
             if category is None:
-                raise ValueError('Missing offer category')
-            category.text = namespaced_id(source, category.text)
+                category = XML.SubElement(offer, 'categoryId')
+            raw_category = (category.text or '').strip()
+            if not raw_category:
+                raw_category = '0'
+                fallback_id = namespaced_id(source, raw_category)
+                if fallback_id not in category_ids:
+                    XML.SubElement(categories, 'category', id=fallback_id).text = 'Без категорії'
+                    category_ids.add(fallback_id)
+            category.text = namespaced_id(source, raw_category)
             if category.text not in category_ids:
                 raise ValueError('Unknown offer category')
             if easy_drop:
@@ -90,7 +108,7 @@ def merge(sources, previous=None):
             code = offer.find('vendorCode')
             if code is None:
                 code = XML.SubElement(offer, 'vendorCode')
-            code.text = f'{source}-{code.text or identifier[1:]}'
+            code.text = f'{source}-{code.text or identifier[len(source_prefix(source)):]}'
             quantity = offer.findtext('quantity_in_stock')
             available = offer.get('available') or offer.findtext('available')
             if quantity is not None and (int(quantity) < 0 or available == 'false'):
@@ -127,7 +145,7 @@ def read_feed(get_db, download, token):
         sources, payload, fresh, settings = row
         if payload is not None and fresh:
             return apply_settings(bytes(payload), settings)
-        with ThreadPoolExecutor(max_workers=4) as pool:
+        with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
             feeds = list(pool.map(download, sources))
         payload = merge(feeds, bytes(payload) if payload is not None else None)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
@@ -142,11 +160,11 @@ def category_rows(payload):
     return sorted(
         ((identifier, category.text or identifier, counts[identifier])
          for identifier, category in categories.items()),
-        key=lambda row: (row[0][0], row[1].casefold()),
+        key=lambda row: (int(source_number(row[0])), row[1].casefold()),
     )
 
 
-def read_settings(form, category_ids):
+def read_settings(form, category_ids, supplier_count):
     selected = set(form.getlist('categories'))
     if not selected or not selected <= category_ids:
         raise ValueError('Виберіть щонайменше одну категорію зі списку.')
@@ -168,7 +186,7 @@ def read_settings(form, category_ids):
 
     return {
         'categories': sorted(selected),
-        'suppliers': {source: rule(source) for source in '1234'},
+        'suppliers': {source: rule(source) for source in map(str, range(1, supplier_count + 1))},
         'rules': {identifier: values for identifier in selected if (values := rule(identifier))},
     }
 
@@ -184,7 +202,7 @@ def apply_settings(payload, settings):
         if identifier not in selected:
             offers.remove(offer)
             continue
-        rule = settings['suppliers'].get(identifier[0], {}) | settings['rules'].get(identifier, {})
+        rule = settings['suppliers'].get(source_number(identifier), {}) | settings['rules'].get(identifier, {})
         if 'margin' in rule:
             price = offer.find('price')
             cost = Decimal(price.text.replace(',', '.'))
