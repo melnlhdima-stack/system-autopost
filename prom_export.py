@@ -11,6 +11,67 @@ MAX_PRODUCTS = 1000
 INVALID_XML = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
 AI_ATTRIBUTES = {'model': 'Модель', 'color': 'Колір', 'sizes': 'Розміри',
                  'season': 'Сезон', 'material': 'Матеріал'}
+BRAND_UKRAINIAN = {
+    "acg": "Ей-Сі-Джі",
+    "adidas": "Адідас",
+    "arc’teryx": "Арктерікс",
+    "armani exchange": "Армані Ексчендж",
+    "asics": "Асікс",
+    "boss": "Босс",
+    "burberry": "Барберрі",
+    "coach": "Коуч",
+    "corteiz": "Кортейз",
+    "cp company": "Сі Пі Компані",
+    "denim tears": "Денім Тірс",
+    "dime": "Дайм",
+    "dior": "Діор",
+    "essentials": "Есеншлс",
+    "goyard": "Гоярд",
+    "guess": "Гесс",
+    "jordan": "Джордан",
+    "lacoste": "Лакост",
+    "louis vuitton": "Луї Віттон",
+    "moncler": "Монклер",
+    "new balance": "Нью Баланс",
+    "nike": "Найк",
+    "off-white": "Оф-Вайт",
+    "palm angels": "Палм Енджелс",
+    "polo": "Поло",
+    "polo ralph lauren": "Поло Ральф Лорен",
+    "ralph lauren": "Ральф Лорен",
+    "salomon": "Саломон",
+    "sane": "Сейн",
+    "stone island": "Стоун Айленд",
+    "stussy": "Стуссі",
+    "stüssy": "Стуссі",
+    "supreme": "Супрім",
+    "syna world": "Сайна Ворлд",
+    "the north face": "Зе Норт Фейс",
+}
+
+
+def ukrainian_brand_title(title, brand, alias=None, limit=130):
+    brand = (brand or '').strip()
+    alias = BRAND_UKRAINIAN.get(brand.casefold(), (alias or '').strip())
+    if not brand or not alias or alias.casefold() == brand.casefold():
+        return title
+    match = re.search(r'(?<!\w)' + re.escape(brand) + r'(?!\w)', title, re.I)
+    named = title if match else f'{title}, {brand}'
+    if alias.casefold() in named.casefold() and len(named) <= limit:
+        return named
+    if match:
+        offset = match.end()
+        prefix, suffix = named[:offset], named[offset:]
+        prefix += f' ({alias})'
+    else:
+        prefix, suffix = f'{brand} ({alias}), ', title
+    title = prefix + suffix
+    if len(title) <= limit:
+        return title
+    shortened = title[:limit + 1].rsplit(' ', 1)[0].rstrip(' ,–—')
+    if len(shortened) >= len(prefix.rstrip(' ,–—')):
+        return shortened
+    return prefix.rstrip(' ,–—')[:limit]
 
 
 def build_feed(products, portal_category_id=None):
@@ -43,7 +104,8 @@ def build_feed(products, portal_category_id=None):
             offer.set('group_id', product['prom_group_id'])
         for tag, value in (
             ('name', enrichment.get('seo_title_ru', enrichment['seo_title']) if enrichment else product['title']),
-            ('name_ua', enrichment['seo_title'] if enrichment else None),
+            ('name_ua', ukrainian_brand_title(enrichment['seo_title'], enrichment['brand'],
+                                            enrichment.get('brand_uk')) if enrichment else None),
             ('price', format(price, 'f')),
             ('currencyId', 'UAH'),
             ('categoryId', category_ids[category]),

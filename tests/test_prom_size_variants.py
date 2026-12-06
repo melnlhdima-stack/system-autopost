@@ -2,7 +2,7 @@ from decimal import Decimal
 import unittest
 from xml.etree.ElementTree import fromstring
 
-from prom_export import build_feed
+from prom_export import build_feed, ukrainian_brand_title
 from prom_supplier_feeds import group_size_variants
 
 
@@ -39,3 +39,21 @@ class PromSizeVariantsTest(unittest.TestCase):
         products = [self.product(1, 'M'), self.product(2, 'm'), self.product(3, '20x20x20')]
         group_size_variants(products)
         self.assertTrue(all('prom_group_id' not in product for product in products))
+
+
+class PromUkrainianBrandTitleTest(unittest.TestCase):
+    def test_adds_local_alias_and_preserves_existing_spelling(self):
+        title = 'Чоловіча кофта Nike Tech Fleece'
+        formatted = ukrainian_brand_title(title, 'Nike')
+        self.assertEqual(formatted, 'Чоловіча кофта Nike (Найк) Tech Fleece')
+        self.assertEqual(ukrainian_brand_title(formatted, 'Nike'), formatted)
+
+    def test_includes_supplied_alias_within_title_limit(self):
+        title = 'Чоловіча кофта Example ' + 'з капюшоном ' * 12
+        result = ukrainian_brand_title(title, 'Example', 'Екзампл')
+        self.assertIn('Example (Екзампл)', result)
+        self.assertLessEqual(len(result), 130)
+
+    def test_does_not_add_brand_when_absent(self):
+        title = 'Чоловічі лляні шорти'
+        self.assertEqual(ukrainian_brand_title(title, ''), title)
