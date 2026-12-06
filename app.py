@@ -21,6 +21,7 @@ import supplier_sync
 import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
+import prom_store_feed_copy
 import prom_csv_export
 import rozetka
 import kasta
@@ -409,6 +410,23 @@ def prom_prices(supplier_id):
                             raise ValueError('Позначте хоча б одну категорію зі списку.')
                     cur.execute("""UPDATE autopost_ai.prom_supplier_feeds SET import_categories=%s
                         WHERE supplier_id=%s""", (selected, supplier_id))
+                elif action == 'create_store_feed':
+                    name = request.form.get('store_name', '').strip()
+                    style = request.form.get('store_style')
+                    intro_ua = request.form.get('intro_ua', '').strip()
+                    intro_ru = request.form.get('intro_ru', '').strip()
+                    if not 1 <= len(name) <= 100 or style not in prom_store_feed_copy.STYLES:
+                        raise ValueError('Укажи назву магазину й вибери формат тексту.')
+                    if any(len(value) > 350 or '\x00' in value for value in (name, intro_ua, intro_ru)):
+                        raise ValueError('Перевір довжину тексту й видали службові символи.')
+                    cur.execute("""INSERT INTO autopost_ai.prom_store_feed_links
+                        (token,supplier_id,name,style,intro_ua,intro_ru) VALUES (%s,%s,%s,%s,%s,%s)
+                        ON CONFLICT (supplier_id,name) DO NOTHING RETURNING token""",
+                        (secrets.token_urlsafe(32), supplier_id, name, style, intro_ua, intro_ru))
+                    if not cur.fetchone():
+                        raise ValueError('Посилання для магазину з такою назвою вже є.')
+                    flash('Посилання для магазину створено.', 'ok')
+                    return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
                 elif action in ('prioritize', 'cancel_priority'):
                     cur.execute("""UPDATE autopost_ai.prom_supplier_feeds
                         SET priority_requested_at=CASE WHEN %s THEN now() END
@@ -456,6 +474,9 @@ def prom_prices(supplier_id):
                                 WHERE o.supplier_id=%s AND o.product_id=p.id)
                 ORDER BY p.id DESC LIMIT 100""", (supplier_id,))
             screenshots = cur.fetchall()
+            cur.execute("""SELECT name,token,style FROM autopost_ai.prom_store_feed_links
+                WHERE supplier_id=%s ORDER BY name""", (supplier_id,))
+            store_links = cur.fetchall()
     except ValueError as exc:
         flash(str(exc), 'error')
         return redirect(url_for('prom_prices', supplier_id=supplier_id, p=page), code=303)
@@ -464,7 +485,7 @@ def prom_prices(supplier_id):
         abort(503)
     return render_template('index.html', page='prom-prices', feed=feed, supplier_id=supplier_id,
                            products=rows[:50], screenshots=screenshots, categories=categories, page_no=page,
-                           pending=pending,
+                           pending=pending, store_links=store_links, store_styles=prom_store_feed_copy.STYLES,
                            has_next=len(rows)>50, csrf=session['csrf'])
 
 
@@ -523,11 +544,13 @@ def prom_supplier_cover(token, product_id, version):
             FROM autopost_ai.prom_supplier_feeds f
             JOIN public.suppliers s ON s.id=f.supplier_id AND s.active IS TRUE
             JOIN public.products p ON p.id=%s
-            WHERE f.token=%s AND f.photo_frame<>'off' AND (
+            WHERE (f.token=%s OR EXISTS (SELECT 1 FROM autopost_ai.prom_store_feed_links profile
+                   WHERE profile.supplier_id=f.supplier_id AND profile.token=%s))
+              AND f.photo_frame<>'off' AND (
                 (p.supplier_id=f.supplier_id AND COALESCE(p.external_id,'') NOT LIKE 'ai-%%')
                 OR (p.external_id LIKE 'ai-%%' AND EXISTS (
                     SELECT 1 FROM autopost_ai.prom_feed_products o
-                    WHERE o.supplier_id=f.supplier_id AND o.product_id=p.id)))""", (product_id, token))
+                    WHERE o.supplier_id=f.supplier_id AND o.product_id=p.id)))""", (product_id, token, token))
         row = cur.fetchone()
     source = prom_photo_frames.cover_source(row['images']) if row else None
     if (not source or not source.startswith('https://')

@@ -12,6 +12,7 @@ from psycopg2.extras import RealDictCursor
 
 import marketplace_pricing
 from prom_export import build_feed
+from prom_store_feed_copy import build_store_copy
 from prom_photo_frames import cover_source, revision
 from prom_import_builder import CONTENT_VERSION, PromContentError, enrich_product_with_ai
 
@@ -88,15 +89,23 @@ def group_size_variants(products):
 
 def read_feed(get_db, token, cover_url=None):
     with closing(get_db()) as conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
-        cur.execute("SELECT supplier_id,photo_frame,photo_badges,import_categories FROM autopost_ai.prom_supplier_feeds WHERE token=%s", (token,))
+        cur.execute("""SELECT f.supplier_id,f.photo_frame,f.photo_badges,f.import_categories,
+                              profile.style,profile.intro_ua,profile.intro_ru
+            FROM autopost_ai.prom_supplier_feeds f
+            LEFT JOIN autopost_ai.prom_store_feed_links profile
+              ON profile.supplier_id=f.supplier_id AND profile.token=%s
+            WHERE f.token=%s OR profile.token IS NOT NULL""", (token, token))
         config = cur.fetchone()
         if not config:
             return None
-        cur.execute(PRODUCTS + f""" AND f.token=%s AND c.payload IS NOT NULL AND price.sale_price>0
+        cur.execute(PRODUCTS + f""" AND f.supplier_id=%s AND c.payload IS NOT NULL AND price.sale_price>0
             AND (f.import_categories IS NULL OR {CATEGORY} = ANY(f.import_categories))
-            ORDER BY p.id""", (token,))
+            ORDER BY p.id""", (config['supplier_id'],))
         products = marketplace_pricing.apply(cur, 'prom', config['supplier_id'], cur.fetchall())
     group_size_variants(products)
+    if config['style']:
+        for product in products:
+            product['prom_ai'] = build_store_copy(product['prom_ai'], config)
     if cover_url and config['photo_frame'] != 'off':
         for product in products:
             source = cover_source(product['images'])
