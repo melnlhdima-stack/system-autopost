@@ -63,7 +63,8 @@ def read_feed(get_db, token, cover_url=None):
 
 
 async def enrich_pending(get_db, products, client):
-    semaphore = asyncio.Semaphore(10)
+    concurrency = 2
+    semaphore = asyncio.Semaphore(concurrency)
 
     async def process(product):
         return await enrich_product_with_ai(product, {
@@ -87,8 +88,8 @@ async def enrich_pending(get_db, products, client):
     enriched = 0
     attempted = 0
     waited = False
-    for start in range(0, len(products), 10):
-        batch = products[start:start + 10]
+    for start in range(0, len(products), concurrency):
+        batch = products[start:start + concurrency]
         results = await asyncio.gather(*(process(product) for product in batch), return_exceptions=True)
         failures = Counter(reason(result) for result in results if isinstance(result, BaseException))
         errors.update(failures)
@@ -108,7 +109,7 @@ async def enrich_pending(get_db, products, client):
                  failure_reasons=dict(errors))]
 
 
-def run_pending(get_db, limit=300):
+def run_pending(get_db, limit=20):
     if os.getenv('PROM_FEED_AI_ENABLED') != '1':
         return []
     with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
