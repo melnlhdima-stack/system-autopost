@@ -540,7 +540,7 @@ def prom_combined_settings():
             if row is None:
                 abort(404)
             payload, settings, sources = row
-            categories = prom_combined_feed.category_rows(bytes(payload)) if payload else []
+            categories = prom_combined_feed.category_rows(prom_combined_feed.unpack_snapshot(payload)) if payload else []
             if request.method == 'POST':
                 try:
                     settings = prom_combined_feed.read_settings(
