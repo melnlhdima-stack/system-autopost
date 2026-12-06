@@ -516,6 +516,45 @@ def prom_supplier_import_csv(supplier_id):
                              'Cache-Control': 'no-store'})
 
 
+@app.route('/prom/combined/settings', methods=['GET', 'POST'])
+def prom_combined_settings():
+    session.setdefault('csrf', secrets.token_hex(32))
+    token = request.values.get('token', '')
+    try:
+        with closing(get_db()) as conn, conn, conn.cursor() as cur:
+            if not token and request.method == 'GET':
+                cur.execute("""SELECT token, refreshed_at FROM autopost_ai.prom_combined_feeds
+                               ORDER BY refreshed_at DESC NULLS LAST, token""")
+                feeds = cur.fetchall()
+                if len(feeds) == 1:
+                    return redirect(url_for('prom_combined_settings', token=feeds[0][0]), code=303)
+                return render_template('index.html', page='prom_combined_settings', combined_feeds=feeds)
+            if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+                abort(404)
+            cur.execute("SELECT payload, settings FROM autopost_ai.prom_combined_feeds WHERE token=%s", (token,))
+            row = cur.fetchone()
+            if row is None:
+                abort(404)
+            payload, settings = row
+            categories = prom_combined_feed.category_rows(bytes(payload)) if payload else []
+            if request.method == 'POST':
+                try:
+                    settings = prom_combined_feed.read_settings(request.form, {entry[0] for entry in categories})
+                except ValueError as exc:
+                    flash(str(exc), 'error')
+                else:
+                    cur.execute("UPDATE autopost_ai.prom_combined_feeds SET settings=%s WHERE token=%s",
+                                (Json(settings), token))
+                    flash('Категорії та правила цін збережено.', 'ok')
+                    return redirect(url_for('prom_combined_settings', token=token), code=303)
+    except (psycopg2.Error, RuntimeError) as exc:
+        app.logger.warning('Prom combined feed settings unavailable: %s', type(exc).__name__)
+        abort(503)
+    return render_template('index.html', page='prom_combined_settings', combined_token=token,
+                           combined_categories=categories, combined_settings=settings,
+                           csrf=session['csrf'])
+
+
 @app.get('/prom/combined/<token>.xml')
 def prom_combined_xml(token):
     from defusedxml.common import DefusedXmlException
@@ -526,7 +565,7 @@ def prom_combined_xml(token):
     try:
         payload = prom_combined_feed.read_feed(
             get_db, lambda url: download_feed(url, timeout=12, user_agent='Mozilla/5.0'), token)
-    except (psycopg2.Error, OSError, RuntimeError, ValueError, ParseError, DefusedXmlException) as exc:
+    except (psycopg2.Error, OSError, RuntimeError, ValueError, InvalidOperation, HTTPException, ParseError, DefusedXmlException) as exc:
         app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
     if payload is None:

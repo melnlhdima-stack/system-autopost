@@ -1,7 +1,11 @@
 """Live Prom export from a fixed, ordered set of supplier sources."""
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
+
+from marketplace_pricing import adjusted_price
 from html import unescape
 import re
 from xml.etree import ElementTree as XML
@@ -115,17 +119,88 @@ def merge(sources, previous=None):
 
 def read_feed(get_db, download, token):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
-        cur.execute("""SELECT sources, payload, refreshed_at > now() - interval '2 minutes'
+        cur.execute("""SELECT sources, payload, refreshed_at > now() - interval '2 minutes', settings
                        FROM autopost_ai.prom_combined_feeds WHERE token=%s FOR UPDATE""", (token,))
         row = cur.fetchone()
         if row is None:
             return None
-        sources, payload, fresh = row
+        sources, payload, fresh, settings = row
         if payload is not None and fresh:
-            return bytes(payload)
+            return apply_settings(bytes(payload), settings)
         with ThreadPoolExecutor(max_workers=4) as pool:
             feeds = list(pool.map(download, sources))
         payload = merge(feeds, bytes(payload) if payload is not None else None)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (payload, token))
+        return apply_settings(payload, settings)
+
+def category_rows(payload):
+    root = SafeXML.fromstring(payload)
+    counts = Counter(offer.findtext('categoryId') for offer in root.findall('./shop/offers/offer')
+                     if offer.get('available') == 'true')
+    categories = {node.get('id'): node for node in root.findall('./shop/categories/category')}
+    return sorted(
+        ((identifier, category.text or identifier, counts[identifier])
+         for identifier, category in categories.items()),
+        key=lambda row: (row[0][0], row[1].casefold()),
+    )
+
+
+def read_settings(form, category_ids):
+    selected = set(form.getlist('categories'))
+    if not selected or not selected <= category_ids:
+        raise ValueError('Виберіть щонайменше одну категорію зі списку.')
+
+    def amount(raw, limit):
+        if not raw.strip():
+            return None
+        try:
+            value = Decimal(raw.strip().replace(',', '.'))
+            if value.is_finite() and 0 <= value <= limit and value == value.quantize(Decimal('.01')):
+                return str(value.quantize(Decimal('.01')))
+        except InvalidOperation:
+            pass
+        raise ValueError('Перевірте комісії та суми прибутку. Дозволено до двох знаків після коми.')
+
+    def rule(key):
+        return {field: value for field, limit in (('commission', Decimal('99.99')), ('margin', 1000000))
+                if (value := amount(form.get(f'{field}_{key}', ''), limit)) is not None}
+
+    return {
+        'categories': sorted(selected),
+        'suppliers': {source: rule(source) for source in '1234'},
+        'rules': {identifier: values for identifier in selected if (values := rule(identifier))},
+    }
+
+
+def apply_settings(payload, settings):
+    if not settings:
         return payload
+    root = SafeXML.fromstring(payload)
+    offers = root.find('./shop/offers')
+    selected = set(settings['categories'])
+    for offer in list(offers):
+        identifier = offer.findtext('categoryId')
+        if identifier not in selected:
+            offers.remove(offer)
+            continue
+        rule = settings['suppliers'].get(identifier[0], {}) | settings['rules'].get(identifier, {})
+        if 'margin' in rule:
+            price = offer.find('price')
+            cost = Decimal(price.text.replace(',', '.'))
+            config = {'commission': rule.get('commission', '0'),
+                      'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
+            price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
+    categories = root.find('./shop/categories')
+    by_id = {category.get('id'): category for category in categories}
+    required = set(selected)
+    for identifier in selected:
+        while identifier in by_id:
+            identifier = by_id[identifier].get('parentId')
+            if identifier is None or identifier in required:
+                break
+            required.add(identifier)
+    for identifier, category in by_id.items():
+        if identifier not in required:
+            categories.remove(category)
+    return XML.tostring(root, encoding='utf-8', xml_declaration=True)
