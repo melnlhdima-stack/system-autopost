@@ -32,7 +32,7 @@ import epicentr_views
 import prom_multi_views
 import prom_store_jobs
 from psycopg2.extras import RealDictCursor, Json, execute_values
-from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
+from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort, send_file
 
 app = Flask(__name__)
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', '')
@@ -578,13 +578,15 @@ def prom_combined_xml(token):
         abort(404)
     try:
         payload = prom_combined_feed.read_feed(
-            get_db, lambda url: download_feed(url, timeout=12, user_agent='Mozilla/5.0'), token)
+            get_db, lambda url: download_feed(url, timeout=12, user_agent='Mozilla/5.0'), token, stream=True)
     except (psycopg2.Error, OSError, RuntimeError, ValueError, InvalidOperation, HTTPException, ParseError, DefusedXmlException) as exc:
         app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
     if payload is None:
         abort(404)
-    return Response(payload, mimetype='application/xml', headers={'Cache-Control': 'no-store'})
+    response = send_file(payload, mimetype='application/xml', conditional=False)
+    response.headers['Cache-Control'] = 'no-store'
+    return response
 
 
 @app.get('/prom/feeds/<token>.xml')

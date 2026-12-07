@@ -23,7 +23,6 @@
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="token" value="{{ combined_token }}">
         <p>Познач категорії для XML. Порожнє поле категорії використовує правило постачальника. Якщо прибуток не задано, у XML передається ціна джерела. Вкажи 0 грн, щоб врахувати лише комісію.</p>
-        <label class="check"><input type="checkbox" name="enrich_content" value="yes" {% if combined_settings.get('enrich_content') %}checked{% endif %}> Підготувати назви, описи, пошукові запити й характеристики з даних постачальників</label>
         {% for source, label, source_categories in source_groups %}
         <details open>
             <summary>{{ label }}</summary>

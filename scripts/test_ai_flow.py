@@ -614,7 +614,8 @@ def main():
         assert response.status_code == 200 and response.mimetype == 'application/xml'
         offer = fromstring(response.data).find('./shop/offers/offer')
         assert offer.attrib['available'] == 'false' and offer.findtext('price') == '260.00'
-        assert offer.findtext('name') == 'Local SEO'
+        assert offer.findtext('name').startswith('Local SEO')
+        assert len(offer.findtext('name')) == 130
         response = c.get('/products/1/prom.xml?portal_category_id=123', headers=credentials)
         assert b'<!DOCTYPE yml_catalog SYSTEM' in response.data
         offer = fromstring(response.data).find('./shop/offers/offer')
@@ -653,10 +654,12 @@ def main():
         assert create.await_count == 1 and b'<![CDATA[<p>' in payload and b'onclick' not in payload
         offer = fromstring(payload).find('./shop/offers/offer')
         assert offer.findtext('vendor') == 'Україна' and offer.findtext('quantity_in_stock') == '3'
-        assert offer.findtext('name') == result['seo_title_ru']
+        assert offer.findtext('name').startswith(result['seo_title_ru'])
+        assert len(offer.findtext('name')) == 130
         assert offer.findtext('keywords') == result['keywords_ru']
         assert offer.findtext('keywords_ua') == result['keywords']
-        assert offer.findtext('name_ua') == result['seo_title']
+        assert offer.findtext('name_ua').startswith(result['seo_title'])
+        assert len(offer.findtext('name_ua')) == 130
         assert offer.findtext('description_ua') == '<p>Тепла &amp; легка</p>'
         assert [node.text for node in offer.findall('description')] == ['<p>Тёплая &amp; лёгкая</p>']
         assert offer.findtext("param[@name='Розмір']") == 'M'
@@ -679,7 +682,8 @@ def main():
             pending = await app.prom_supplier_feeds.enrich_pending(factory, [{**supplied, 'default_brand': 'Україна'}], config['client'])
             assert pending[0]['enriched'] == 1 and create.await_count == 3
             offer = fromstring(c.get(path).data).find('./shop/offers/offer')
-            assert offer.findtext('name') == result['seo_title_ru'] and offer.get('available') == 'false'
+            assert offer.findtext('name').startswith(result['seo_title_ru'])
+            assert len(offer.findtext('name')) == 130 and offer.get('available') == 'false'
             original_photos = [item.text for item in offer.findall('picture')]
             assert original_photos and original_photos[0].startswith('https://')
             framed = dict(form, photo_frame='purple', photo_badges=['dispatch', 'payment'])
@@ -709,7 +713,8 @@ def main():
             pending = await app.prom_supplier_feeds.enrich_pending(factory, new_products, config['client'])
             assert pending[0]['enriched'] == 1
             offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
-            assert len(offers) == 2 and offers[1].findtext('name') == result['seo_title_ru']
+            assert len(offers) == 2 and offers[1].findtext('name').startswith(result['seo_title_ru'])
+            assert len(offers[1].findtext('name')) == 130
             with closing(factory()) as conn, conn, conn.cursor() as cur:
                 cur.execute('UPDATE suppliers SET last_sync_at=NULL WHERE id=%s', (sid,))
             app.supplier_sync.sync_one(factory, lambda _: fixture_feed, app.parse_feed, sid, automatic=True)
@@ -792,10 +797,11 @@ def main():
                 offers = fromstring(c.get(path).data).findall('./shop/offers/offer')
                 return next(node for node in offers if node.get('id') == str(screenshot_id))
 
-            assert screenshot_from_feed().findtext('name') == 'Стара картка'
+            assert screenshot_from_feed().findtext('name').startswith('Стара картка')
             await app.prom_supplier_feeds.enrich_pending(factory, [screenshot], config['client'])
             refreshed_offer = screenshot_from_feed()
-            assert refreshed_offer.findtext('name_ua') == result['seo_title']
+            assert refreshed_offer.findtext('name_ua').startswith(result['seo_title'])
+            assert len(refreshed_offer.findtext('name_ua')) == 130
             assert len(refreshed_offer.findtext('keywords_ua').split(', ')) == 30
             assert refreshed_offer.findtext('price') == '550.00'
 
