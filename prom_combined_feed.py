@@ -12,6 +12,7 @@ from html import unescape
 from io import BytesIO
 from shutil import copyfileobj
 from tempfile import TemporaryFile
+import logging
 import re
 from xml.etree import ElementTree as XML
 from zoneinfo import ZoneInfo
@@ -20,6 +21,7 @@ from defusedxml import ElementTree as SafeXML
 
 
 MAX_SOURCES = 20
+logger = logging.getLogger(__name__)
 
 
 def source_prefix(source):
@@ -278,27 +280,37 @@ def iter_listing_xml(payload, settings):
     header, footer = XML.tostring(root, encoding='utf-8', xml_declaration=True).rsplit(b'<offers />', 1)
     yield header + b'<offers>'
     chunk = bytearray()
+    skipped_prices = 0
     for offer in offer_rows(payload):
         identifier = offer.findtext('categoryId')
         if filter_categories and identifier not in selected:
+            continue
+        price = offer.find('price')
+        try:
+            cost = Decimal((price.text or '').strip().replace(',', '.')) if price is not None else None
+            if cost is None or not cost.is_finite() or cost <= 0:
+                skipped_prices += 1
+                continue
+            rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
+            if 'margin' in rule:
+                config = {'commission': rule.get('commission', '0'),
+                          'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
+                price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
+        except InvalidOperation:
+            skipped_prices += 1
             continue
         category = by_id.get(identifier)
         parent = by_id.get(category.get('parentId')) if category is not None else None
         enrich_offer(offer, (category.text or '') if category is not None else '',
                      (parent.text or '') if parent is not None else '')
-        rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
-        if 'margin' in rule:
-            price = offer.find('price')
-            cost = Decimal(price.text.replace(',', '.'))
-            config = {'commission': rule.get('commission', '0'),
-                      'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
-            price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
         chunk.extend(offer_xml(offer))
         if len(chunk) >= 256 * 1024:
             yield bytes(chunk)
             chunk.clear()
     if chunk:
         yield bytes(chunk)
+    if skipped_prices:
+        logger.warning('Prom combined feed skipped %s offers with invalid prices', skipped_prices)
     yield b'</offers>' + footer
 
 
