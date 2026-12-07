@@ -583,11 +583,15 @@ def prom_combined_xml(token, archive=False):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         abort(404)
     try:
+        def fetch(url, destination=None):
+            large = urlsplit(url).hostname in ('opt-drop.com', 'dropt.in.ua')
+            return download_feed(
+                url, timeout=45 if large else 12,
+                max_bytes=(128 if large else 25) * 1024 * 1024,
+                user_agent='Mozilla/5.0', destination=destination)
+
         payload = prom_combined_feed.read_feed(
-            get_db, lambda url: download_feed(
-                url, timeout=45 if urlsplit(url).hostname in ('opt-drop.com', 'dropt.in.ua') else 12,
-                max_bytes=128 * 1024 * 1024 if urlsplit(url).hostname in ('opt-drop.com', 'dropt.in.ua') else 25 * 1024 * 1024,
-                user_agent='Mozilla/5.0'), token, stream=True)
+            get_db, fetch, token, stream=True, download_to_file=fetch)
     except (psycopg2.Error, OSError, RuntimeError, ValueError, InvalidOperation, HTTPException, ParseError, DefusedXmlException) as exc:
         app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})

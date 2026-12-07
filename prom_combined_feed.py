@@ -10,6 +10,7 @@ from prom_combined_content import enrich_offer
 from gzip import compress, decompress
 from html import unescape
 from io import BytesIO
+from itertools import chain
 from shutil import copyfileobj
 from tempfile import TemporaryFile
 import logging
@@ -95,12 +96,12 @@ def write_catalog(root, offers, *, stream=False):
     return data
 
 
-def merge(sources, previous=None, *, reserve_ids=None):
+def merge(sources, previous=None, *, reserve_ids=None, normalized=False):
     with TemporaryFile() as offers:
-        return merge_to_file(sources, previous, offers, reserve_ids=reserve_ids)
+        return merge_to_file(sources, previous, offers, reserve_ids=reserve_ids, normalized=normalized)
 
 
-def merge_to_file(sources, previous, offers, *, reserve_ids=None):
+def merge_to_file(sources, previous, offers, *, reserve_ids=None, normalized=False):
     now = datetime.now(ZoneInfo('Europe/Kyiv'))
     root = XML.Element('yml_catalog', date=now.strftime('%Y-%m-%d %H:%M'))
     shop = XML.SubElement(root, 'shop')
@@ -113,14 +114,22 @@ def merge_to_file(sources, previous, offers, *, reserve_ids=None):
     category_ids = set()
     offer_ids = set()
     for source, data in enumerate(sources, 1):
-        catalog = SafeXML.fromstring(data)
-        easy_drop = catalog.tag == 'shop'
-        source_shop = catalog if easy_drop else catalog.find('shop')
-        category_list = source_shop.find('catalog' if easy_drop else 'categories') if source_shop is not None else None
-        offer_list = source_shop.find('items' if easy_drop else 'offers') if source_shop is not None else None
-        if category_list is None or offer_list is None:
-            raise ValueError('Invalid supplier catalog')
-        category_rows = category_list.findall('category')
+        if normalized:
+            category_rows = []
+            entries = offer_rows(data, category_rows)
+            first = next(entries, None)
+            offer_list = chain((first,), entries) if first is not None else ()
+            easy_drop = False
+        else:
+            catalog = SafeXML.fromstring(data)
+            easy_drop = catalog.tag == 'shop'
+            source_shop = catalog if easy_drop else catalog.find('shop')
+            category_list = source_shop.find('catalog' if easy_drop else 'categories') if source_shop is not None else None
+            offers_element = source_shop.find('items' if easy_drop else 'offers') if source_shop is not None else None
+            if category_list is None or offers_element is None:
+                raise ValueError('Invalid supplier catalog')
+            category_rows = category_list.findall('category')
+            offer_list = offers_element.findall('item' if easy_drop else 'offer')
         source_ids = {row.get('id') for row in category_rows}
         if len(source_ids) != len(category_rows):
             raise ValueError('Duplicate supplier category')
@@ -133,7 +142,7 @@ def merge_to_file(sources, previous, offers, *, reserve_ids=None):
             category.text = unescape(category.text or '')
             categories.append(category)
             category_ids.add(identifier)
-        for offer in offer_list.findall('item' if easy_drop else 'offer'):
+        for offer in offer_list:
             if offer.attrib.pop('_reserve', None) is not None and (source, offer.get('id')) not in (reserve_ids or ()):
                 continue
             identifier = namespaced_id(source, offer.get('id'))
@@ -217,7 +226,7 @@ def unpack_snapshot(payload):
     return decompress(data) if data.startswith(b'\x1f\x8b') else data
 
 
-def read_feed(get_db, download, token, *, stream=False):
+def read_feed(get_db, download, token, *, stream=False, download_to_file=None):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
         cur.execute("""SELECT sources, payload, refreshed_at > now() - interval '2 minutes', settings
                        FROM autopost_ai.prom_combined_feeds WHERE token=%s FOR UPDATE""", (token,))
@@ -227,24 +236,29 @@ def read_feed(get_db, download, token, *, stream=False):
         sources, snapshot, fresh, settings = row
         if snapshot is not None and fresh:
             return apply_settings(unpack_snapshot(snapshot), settings, stream=stream)
-        def read_source(url):
-            data = download(url)
-            if settings.get('mixed_catalog'):
+        mixed = settings.get('mixed_catalog')
+        if mixed:
+            feeds = []
+            for url in sources:
                 hostname = urlsplit(url).hostname
                 rule = settings.get('source_selection', {}).get(hostname, {})
-                return prom_live_sources.normalize(data, hostname, rule.get('purchase_price_range'),
-                                                   rule.get('category_roots'),
-                                                   rule.get('outside_category_price_range'),
-                                                   reserve_outside=bool(settings.get('stock_target')
-                                                                        and rule.get('reserve_outside')))
-            return data
-
-        mixed = settings.get('mixed_catalog')
-        workers = 2 if mixed else MAX_SOURCES
-        with ThreadPoolExecutor(max_workers=min(workers, len(sources))) as pool:
-            feeds = list(pool.map(read_source, sources))
-        reserve_ids = select_reserve(feeds, settings['stock_target']) if mixed and settings.get('stock_target') else None
-        payload = merge(feeds, unpack_snapshot(snapshot), reserve_ids=reserve_ids)
+                with TemporaryFile() as source:
+                    if download_to_file is None:
+                        source.write(download(url))
+                        source.seek(0)
+                    else:
+                        download_to_file(url, source)
+                    feeds.append(prom_live_sources.normalize(
+                        source, hostname, rule.get('purchase_price_range'), rule.get('category_roots'),
+                        rule.get('outside_category_price_range'),
+                        reserve_outside=bool(settings.get('stock_target') and rule.get('reserve_outside'))))
+            reserve_ids = select_reserve(feeds, settings['stock_target']) if settings.get('stock_target') else None
+            payload = merge(feeds, reserve_ids=reserve_ids, normalized=True)
+        else:
+            with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
+                feeds = list(pool.map(download, sources))
+            payload = merge(feeds, unpack_snapshot(snapshot))
+        del feeds
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (compress(payload, compresslevel=1), token))
     return apply_settings(payload, settings, stream=stream)
