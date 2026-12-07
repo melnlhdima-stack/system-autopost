@@ -73,7 +73,15 @@ def from_ybox(data, limits=None):
     return XML.tostring(root, encoding='utf-8')
 
 
-def normalize(data, hostname, limits=None, category_roots=None):
+def in_range(price, limits):
+    if limits is None:
+        return True
+    low, high = limits
+    return (low is None or low <= price) and (high is None or price <= high)
+
+
+def normalize(data, hostname, limits=None, category_roots=None, outside_limits=None,
+              *, reserve_outside=False):
     if hostname == 'vladlhvr.1b.app':
         return from_ybox(data, limits)
 
@@ -92,7 +100,8 @@ def normalize(data, hostname, limits=None, category_roots=None):
         elif item.tag == 'offer':
             price = price_amount(item.findtext('price'))
             if (item.get('available') == 'true' and item.findtext('currencyId') == 'UAH'
-                    and price is not None and (limits is None or limits[0] <= price <= limits[1])):
+                    and price is not None and (in_range(price, limits) or
+                                               (outside_limits is not None and in_range(price, outside_limits)))):
                 quantity = item.find('stock_quantity')
                 if quantity is not None and item.find('quantity_in_stock') is None:
                     quantity.tag = 'quantity_in_stock'
@@ -106,5 +115,31 @@ def normalize(data, hostname, limits=None, category_roots=None):
             if children <= selected:
                 break
             selected.update(children)
-        offers[:] = [offer for offer in offers if offer.findtext('categoryId') in selected]
+        filtered = []
+        for offer in offers:
+            is_selected = offer.findtext('categoryId') in selected
+            applicable = limits if is_selected else outside_limits
+            if not is_selected and applicable is None:
+                continue
+            if in_range(price_amount(offer.findtext('price')), applicable):
+                if reserve_outside and not is_selected:
+                    offer.set('_reserve', '1')
+                filtered.append(offer)
+        offers[:] = filtered
     return XML.tostring(root, encoding='utf-8')
+
+
+def fill_from_reserve(feeds, target):
+    catalogs = [SafeXML.fromstring(data) for data in feeds]
+    offers_by_catalog = [catalog.find('./shop/offers') for catalog in catalogs]
+    primary = sum(offer.get('_reserve') is None for offers in offers_by_catalog for offer in offers)
+    remaining = max(0, target - primary)
+    for offers in offers_by_catalog:
+        reserve = sorted((offer for offer in offers if offer.get('_reserve') is not None),
+                         key=lambda offer: int(offer.get('id')))
+        accepted = reserve[:remaining]
+        remaining -= len(accepted)
+        offers[:] = [offer for offer in offers if offer.get('_reserve') is None] + accepted
+        for offer in accepted:
+            del offer.attrib['_reserve']
+    return [XML.tostring(catalog, encoding='utf-8') for catalog in catalogs]

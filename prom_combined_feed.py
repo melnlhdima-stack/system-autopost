@@ -218,11 +218,16 @@ def read_feed(get_db, download, token, *, stream=False):
                 hostname = urlsplit(url).hostname
                 rule = settings.get('source_selection', {}).get(hostname, {})
                 return prom_live_sources.normalize(data, hostname, rule.get('purchase_price_range'),
-                                                   rule.get('category_roots'))
+                                                   rule.get('category_roots'),
+                                                   rule.get('outside_category_price_range'),
+                                                   reserve_outside=bool(settings.get('stock_target')
+                                                                        and rule.get('reserve_outside')))
             return data
 
         with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
             feeds = list(pool.map(read_source, sources))
+        if settings.get('mixed_catalog') and settings.get('stock_target'):
+            feeds = prom_live_sources.fill_from_reserve(feeds, settings['stock_target'])
         payload = merge(feeds, payload)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (compress(payload, compresslevel=1), token))
