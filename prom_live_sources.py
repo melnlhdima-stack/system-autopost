@@ -83,7 +83,7 @@ def in_range(price, limits):
 def normalize(data, hostname, limits=None, category_roots=None, outside_limits=None,
               *, reserve_outside=False):
     if hostname == 'vladlhvr.1b.app':
-        return from_ybox(data, limits)
+        return from_ybox(data.read() if hasattr(data, "read") else data, limits)
 
     limits = limits if limits is not None else LIMITS.get(hostname)
     root = XML.Element('yml_catalog')
@@ -93,7 +93,7 @@ def normalize(data, hostname, limits=None, category_roots=None, outside_limits=N
     selected = None
     stack = []
     with BytesIO() as offers:
-        for event, item in SafeXML.iterparse(BytesIO(data), events=('start', 'end')):
+        for event, item in SafeXML.iterparse(data if hasattr(data, 'read') else BytesIO(data), events=('start', 'end')):
             if event == 'start':
                 stack.append(item)
                 continue
