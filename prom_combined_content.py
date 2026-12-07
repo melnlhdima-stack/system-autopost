@@ -5,6 +5,7 @@ from xml.etree.ElementTree import SubElement
 
 from marketplace_pricing import BRAND_IN_TITLE, PRICING_BRANDS, pricing_brand, pricing_label
 from prom_export import BRAND_UKRAINIAN, ukrainian_brand_title
+from prom_listing_titles import brand_end, exact_title
 
 
 ALIASES = BRAND_UKRAINIAN | {
@@ -64,7 +65,7 @@ LOCALIZATION = [('чоловічий', 'мужской'), ('чоловіча', '
                 ('чорна', 'чёрная'), ('чорні', 'чёрные'), ('білий', 'белый'),
                 ('біла', 'белая'), ('білі', 'белые'), ('сірий', 'серый'),
                 ('сіра', 'серая'), ('сірі', 'серые'), ('довжина', 'длина'),
-                ('блискавці', 'молнии')]
+                ('блискавці', 'молнии'), ('Туреччина', 'Турция')]
 OBSERVABLE = (
     (('Колір', 'Цвет'), (r'чорн\w*|черн\w*|чёрн\w*|black', 'Чорний'),
      (r'білий|біла|біле|білі|белый|белая|белое|белые|white', 'Білий'), (r'сір\w*|серый|серая|grey|gray', 'Сірий'),
@@ -72,6 +73,12 @@ OBSERVABLE = (
      (r'зелен\w*|green', 'Зелений'), (r'коричнев\w*|brown', 'Коричневий')),
     (('Матеріал', 'Материал'), (r'бавовна|хлопок|cotton', 'Бавовна'),
      (r'нейлон\w*|nylon', 'Нейлон'), (r'трикотаж\w*', 'Трикотаж'), (r'вельвет\w*', 'Вельвет')),
+    (('Стать', 'Пол'), (r'чоловіч\w*|мужск\w*|men', 'Чоловіча'),
+     (r'жіноч\w*|женск\w*|women', 'Жіноча'), (r'унісекс|унисекс|unisex', 'Унісекс')),
+    (('Застібка', 'Застёжка'), (r'на блискавці|на молнии|повний замок', 'Блискавка'),
+     (r'на ґудзиках|на гудзиках|на пуговицах', 'Ґудзики')),
+    (('Капюшон', 'Капюшон'), (r'з капюшоном|зі капюшоном|с капюшоном', 'Є'),
+     (r'без капюшона|без капюшону', 'Немає')),
     (('Сезон', 'Сезон'), (r'зимов\w*|зимн\w*', 'Зима'),
      (r'демісезон\w*|демисезон\w*', 'Демісезон'), (r'літн\w*|летн\w*', 'Літо')),
 )
@@ -130,6 +137,12 @@ def enrich_offer(offer, category, category_parent):
             value = matches.pop()
             fields[labels] = value
             SubElement(offer, 'param', name=labels[0]).text = value
+    country_names = ('Країна виробник', 'Страна производитель')
+    country = re.search(r'(?:країна[- ]виробник|країна виробництва|страна[- ]производитель|виготовлено в|made in)\s*[:–-]?\s*(Туреччин[аі]|Турци[яи]|Turkey)\b',
+                        source + ' ' + (offer.findtext('description') or ''), re.I)
+    if country and country_names not in fields:
+        fields[country_names] = 'Туреччина'
+        SubElement(offer, 'param', name=country_names[0]).text = 'Туреччина'
     if kind[0] and ('Тип виробу', 'Тип изделия') not in fields:
         fields[('Тип виробу', 'Тип изделия')] = kind[0]
         SubElement(offer, 'param', name='Тип виробу').text = kind[0]
@@ -147,12 +160,17 @@ def enrich_offer(offer, category, category_parent):
         if product_type and not re.search(r'(?<!\w)' + re.escape(product_type.lower()) + r'(?!\w)', title.lower()):
             title = f'{product_type} {title}'
         extras = [localized(value, ua) for names, value in fields.items()
-                  if names[0] in ('Розмір', 'Колір', 'Матеріал') and value.casefold() not in title.casefold()]
-        title = ', '.join([title, *extras])
+                  if names[0] in ('Розмір', 'Колір', 'Матеріал')
+                  and (names[0] != 'Розмір' or not offer.get('group_id'))
+                  and value.casefold() not in title.casefold()]
         title = ukrainian_brand_title(title, brand, alias)
-        if len(title) > 130:
-            title = title[:131].rsplit(' ', 1)[0].rstrip(' ,–—') or title[:130]
         search_title = title if len(title) <= 100 else title[:101].rsplit(' ', 1)[0] or title[:100]
+        fact_phrases = [f'{product_type} {alias}' if product_type and alias else '']
+        fact_phrases += extras
+        fact_phrases += [localized(value, ua) for names, value in fields.items()
+                         if names[0] in ('Сезон', 'Країна виробник')]
+        title = exact_title(title, fact_phrases, ua=ua, has_photo=offer.find('picture') is not None,
+                            preserve=brand_end(title, alias))
         keywords = [search_title, product_type, brand, alias]
         for search_brand in (brand, alias):
             if product_type and search_brand:
@@ -168,12 +186,25 @@ def enrich_offer(offer, category, category_parent):
             details.append((names[0 if ua else 1], product_type if names[0] == 'Тип виробу' else localized(value, ua)))
         if category:
             details.append(('Категорія' if ua else 'Категория', localized(category, ua)))
-        description = f'<p><strong>{escape(title)}</strong></p>'
+        description = f'<p><strong>{escape(search_title)}</strong></p>'
+        if product_type:
+            heading = 'Про товар' if ua else 'О товаре'
+            label = 'Тип виробу' if ua else 'Тип изделия'
+            description += f'<h3>{heading}</h3><p>{label} — {escape(product_type)}.'
+            if brand:
+                description += f' {escape(brand)}' + (f' ({escape(alias)})' if alias else '') + '.'
+            description += '</p>'
         if details:
             heading = 'Характеристики'
             description += f'<p><strong>{heading}</strong></p><ul>'
             description += ''.join(f'<li><strong>{escape(label)}</strong> — {escape(value)}</li>' for label, value in details)
             description += '</ul>'
+        sizes = next((value for labels, value in fields.items() if labels[0] == 'Розмір'), None)
+        if sizes:
+            heading = 'Розмір і заміри' if ua else 'Размер и замеры'
+            advice = ('Звірте доступний розмір із замірами в описі або уточніть заміри перед замовленням.'
+                      if ua else 'Сверьте доступный размер с замерами в описании или уточните их перед заказом.')
+            description += f'<h3>{heading}</h3><p>{escape(sizes)}. {advice}</p>'
         if lines:
             description += '<p><strong>' + ('Деталі від постачальника' if ua else 'Данные поставщика') + '</strong></p>'
             description += '<p>' + '<br>'.join(escape(localized(line, ua)) for line in lines) + '</p>'

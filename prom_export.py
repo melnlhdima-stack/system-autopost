@@ -7,6 +7,8 @@ import re
 from xml.etree.ElementTree import Element, SubElement, tostring
 from zoneinfo import ZoneInfo
 
+from prom_listing_titles import brand_end, exact_title
+
 MAX_PRODUCTS = 1000
 INVALID_XML = re.compile(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]')
 AI_ATTRIBUTES = {'model': 'Модель', 'color': 'Колір', 'sizes': 'Розміри',
@@ -75,6 +77,8 @@ def ukrainian_brand_title(title, brand, alias=None, limit=130):
 
 
 def build_feed(products, portal_category_id=None):
+    from prom_combined_content import enrich_offer
+
     catalog = Element('yml_catalog', date=datetime.now(ZoneInfo('Europe/Kyiv')).strftime('%Y-%m-%d %H:%M'))
     shop = SubElement(catalog, 'shop')
     SubElement(shop, 'name').text = 'System AutoPost'
@@ -102,10 +106,20 @@ def build_feed(products, portal_category_id=None):
         offer = SubElement(offers, 'offer', id=str(product['id']), available=str(available).lower())
         if product.get('prom_group_id'):
             offer.set('group_id', product['prom_group_id'])
+        brand = enrichment['brand'] if enrichment else product['brand']
+        alias = BRAND_UKRAINIAN.get((brand or '').casefold(), enrichment.get('brand_uk') if enrichment else None)
+        title_ua = ukrainian_brand_title(enrichment['seo_title'] if enrichment else product['title'], brand, alias)
+        title_ru = ukrainian_brand_title(enrichment.get('seo_title_ru', enrichment['seo_title'])
+                                       if enrichment else product['title'], brand, alias)
+        facts = tuple(value for key, value in (product.get('attributes') or {}).items()
+                      if key in ('Колір', 'Матеріал', 'Сезон', 'Країна виробник', 'Розмір')
+                      and (key != 'Розмір' or not product.get('prom_group_id'))
+                      and isinstance(value, str) and value.strip()) if isinstance(product.get('attributes'), dict) else ()
         for tag, value in (
-            ('name', enrichment.get('seo_title_ru', enrichment['seo_title']) if enrichment else product['title']),
-            ('name_ua', ukrainian_brand_title(enrichment['seo_title'], enrichment['brand'],
-                                            enrichment.get('brand_uk')) if enrichment else None),
+            ('name', exact_title(title_ru, facts, ua=False, has_photo=bool(product['images']),
+                                 preserve=brand_end(title_ru, alias)) if enrichment else product['title']),
+            ('name_ua', exact_title(title_ua, facts, has_photo=bool(product['images']),
+                                    preserve=brand_end(title_ua, alias)) if enrichment else None),
             ('price', format(price, 'f')),
             ('currencyId', 'UAH'),
             ('categoryId', category_ids[category]),
@@ -161,6 +175,8 @@ def build_feed(products, portal_category_id=None):
                 label = INVALID_XML.sub('', label).strip() if label else ''
                 if label and isinstance(value, str) and value.strip():
                     SubElement(offer, 'param', name=label).text = INVALID_XML.sub('', value)
+        if not enrichment:
+            enrich_offer(offer, category, '')
     xml = tostring(catalog, encoding='unicode', xml_declaration=False)
     if descriptions:
         # Replace only the generated description nodes. Split CDATA terminators safely.

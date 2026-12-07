@@ -67,10 +67,11 @@ def offer_xml(offer):
     return XML.tostring(offer, encoding='utf-8', xml_declaration=False)
 
 
-def write_catalog(root, offers):
+def write_catalog(root, offers, *, stream=False):
     xml = XML.tostring(root, encoding='utf-8', xml_declaration=True)
     start, end = xml.rsplit(b'<offers />', 1)
-    with TemporaryFile() as output:
+    output = TemporaryFile()
+    try:
         output.write(start)
         output.write(b'<offers>')
         offers.seek(0)
@@ -78,7 +79,14 @@ def write_catalog(root, offers):
         output.write(b'</offers>')
         output.write(end)
         output.seek(0)
-        return output.read()
+        if stream:
+            return output
+        data = output.read()
+    except BaseException:
+        output.close()
+        raise
+    output.close()
+    return data
 
 
 def merge(sources, previous=None):
@@ -187,7 +195,7 @@ def unpack_snapshot(payload):
     return decompress(data) if data.startswith(b'\x1f\x8b') else data
 
 
-def read_feed(get_db, download, token):
+def read_feed(get_db, download, token, *, stream=False):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
         cur.execute("""SELECT sources, payload, refreshed_at > now() - interval '2 minutes', settings
                        FROM autopost_ai.prom_combined_feeds WHERE token=%s FOR UPDATE""", (token,))
@@ -197,13 +205,13 @@ def read_feed(get_db, download, token):
         sources, snapshot, fresh, settings = row
         payload = unpack_snapshot(snapshot)
         if payload is not None and fresh:
-            return apply_settings(payload, settings)
+            return apply_settings(payload, settings, stream=stream)
         with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
             feeds = list(pool.map(download, sources))
         payload = merge(feeds, payload)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (compress(payload, compresslevel=1), token))
-        return apply_settings(payload, settings)
+    return apply_settings(payload, settings, stream=stream)
 
 def category_rows(payload):
     categories = []
@@ -238,32 +246,27 @@ def read_settings(form, category_ids, supplier_count):
 
     return {
         'categories': sorted(selected),
-        'enrich_content': form.get('enrich_content') == 'yes',
         'suppliers': {source: rule(source) for source in map(str, range(1, supplier_count + 1))},
         'rules': {identifier: values for identifier in selected if (values := rule(identifier))},
     }
 
 
-def apply_settings(payload, settings):
-    if not settings:
-        return payload
+def apply_settings(payload, settings, *, stream=False):
     original_categories = []
     selected = set(settings.get('categories', ()))
     filter_categories = 'categories' in settings
-    enrich = settings.get('enrich_content', False)
     category_lookup = {}
     with TemporaryFile() as offers:
         for offer in offer_rows(payload, original_categories):
             identifier = offer.findtext('categoryId')
             if filter_categories and identifier not in selected:
                 continue
-            if enrich:
-                if not category_lookup:
-                    category_lookup = {category.get('id'): category for category in original_categories}
-                category = category_lookup.get(identifier)
-                parent = category_lookup.get(category.get('parentId')) if category is not None else None
-                enrich_offer(offer, category.text or '' if category is not None else '',
-                             parent.text or '' if parent is not None else '')
+            if not category_lookup:
+                category_lookup = {category.get('id'): category for category in original_categories}
+            category = category_lookup.get(identifier)
+            parent = category_lookup.get(category.get('parentId')) if category is not None else None
+            enrich_offer(offer, (category.text or '') if category is not None else '',
+                         (parent.text or '') if parent is not None else '')
             rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
             if 'margin' in rule:
                 price = offer.find('price')
@@ -285,4 +288,4 @@ def apply_settings(payload, settings):
         for category in list(categories):
             if filter_categories and category.get('id') not in required:
                 categories.remove(category)
-        return write_catalog(root, offers)
+        return write_catalog(root, offers, stream=stream)
