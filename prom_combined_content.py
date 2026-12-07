@@ -122,6 +122,93 @@ def description_lines(description):
     return tuple(line for line in cleaned if line)
 
 
+SEARCH_LABELS = {
+    'Колір': ('колір', 'цвет'),
+    'Розмір': ('розмір', 'размер'),
+    'Матеріал': ('матеріал', 'материал'),
+    'Сезон': ('сезон', 'сезон'),
+    'Модель': ('модель', 'модель'),
+    'Стать': ('', ''),
+    'Фасон': ('фасон', 'фасон'),
+    'Застібка': ('застібка', 'застёжка'),
+    'Наповнювач': ('наповнювач', 'наполнитель'),
+    'Підкладка': ('підкладка', 'подкладка'),
+    'Країна виробник': ('виробництво', 'производство'),
+}
+
+# Add search intent only after the most specific product facts and keep the product
+# name attached to each query. These are queries, not claims about the store.
+SEARCH_INTENTS = {
+    True: ('купити {}', '{} ціна', 'замовити {}', '{} фото', '{} характеристики',
+           '{} опис', '{} каталог', '{} інтернет-магазин', '{} в україні',
+           '{} на пром', '{} prom.ua', 'де купити {}', 'скільки коштує {}',
+           'де замовити {}', '{} ціна в україні', '{} купити онлайн',
+           '{} замовити онлайн', '{} фото та опис', '{} опис і характеристики',
+           '{} ціна на пром', '{} в інтернет-магазині', '{} ціна онлайн',
+           '{} замовити в україні', '{} купити на пром', '{} фото в каталозі',
+           '{} переглянути фото', '{} вартість', '{} знайти онлайн',
+           '{} ціна та характеристики', '{} ціна та фото', '{} пошук товару',
+           '{} у каталозі prom.ua', '{} купити в україні', '{} знайти на пром'),
+    False: ('купить {}', '{} цена', 'заказать {}', '{} фото', '{} характеристики',
+            '{} описание', '{} каталог', '{} интернет-магазин', '{} в украине',
+            '{} на пром', '{} prom.ua', 'где купить {}', 'сколько стоит {}',
+            'где заказать {}', '{} цена в украине', '{} купить онлайн',
+            '{} заказать онлайн', '{} фото и описание', '{} описание и характеристики',
+            '{} цена на пром', '{} в интернет-магазине', '{} цена онлайн',
+            '{} заказать в украине', '{} купить на пром', '{} фото в каталоге',
+            '{} посмотреть фото', '{} стоимость', '{} найти онлайн',
+            '{} цена и характеристики', '{} цена и фото', '{} поиск товара',
+            '{} в каталоге prom.ua', '{} купить в украине', '{} найти на пром'),
+}
+
+
+def search_phrases(search_title, product_type, brand, alias, fields, ua, *, grouped=False, has_photo=True):
+    queries = {}
+
+    def add(*words):
+        phrase = ' '.join(' '.join(word for word in words if word).replace(',', ' ').casefold().split())
+        if phrase and len(phrase) <= 100:
+            queries.setdefault(phrase, None)
+
+    brands = tuple(dict.fromkeys(value for value in (brand, alias) if value))
+    add(search_title)
+    for value in brands:
+        add(product_type, value)
+    facts = []
+    for (label, _), value in fields.items():
+        if label == 'Капюшон' and value.casefold() in ('є', 'да', 'так'):
+            facts.append(('з капюшоном' if ua else 'с капюшоном', ''))
+        if label not in SEARCH_LABELS or (grouped and label == 'Розмір'):
+            continue
+        if len(value) <= 30:
+            facts.append((localized(value, ua), SEARCH_LABELS[label][0 if ua else 1]))
+    core = []
+    for value in brands if product_type and brands else ('',):
+        phrase = ' '.join(part for part in (product_type, value) if part) or search_title
+        core.append(phrase)
+        if product_type and value:
+            add(value, product_type)
+        for fact, label in facts:
+            add(phrase, label, fact)
+            if label:
+                add(phrase, fact)
+        for first, second in zip(facts, facts[1:]):
+            add(phrase, first[1], first[0], second[1], second[0])
+    # Fall back to precisely identified name/model or brand rather than unrelated attributes.
+    bases = tuple(dict.fromkeys((*core, search_title, *(brands if not product_type else ()))))
+    for template in SEARCH_INTENTS[ua]:
+        if not has_photo and 'фото' in template:
+            continue
+        for base in bases:
+            limit = 100 - len(template) + 2
+            short = base if len(base) <= limit else base[:limit + 1].rsplit(' ', 1)[0]
+            if short and len(short) <= limit:
+                add(template.format(short))
+            if len(queries) >= 35:
+                return ', '.join(tuple(queries)[:35])
+    return ', '.join(tuple(queries)[:35])
+
+
 def enrich_offer(offer, category, category_parent):
     raw = pricing_label(offer.findtext('name_ua') or offer.findtext('name'))
     source, brand = detected_brand(offer, raw, category)
@@ -177,14 +264,8 @@ def enrich_offer(offer, category, category_parent):
                          if names[0] in ('Сезон', 'Країна виробник')]
         title = exact_title(title, fact_phrases, ua=ua, has_photo=offer.find('picture') is not None,
                             preserve=brand_end(title, alias))
-        keywords = [search_title, product_type, brand, alias]
-        for search_brand in (brand, alias):
-            if product_type and search_brand:
-                keywords.extend((f'{product_type} {search_brand}', f'{search_brand} {product_type}'))
-        size_or_color = [localized(value, ua) for names, value in fields.items() if names[0] in ('Колір', 'Матеріал')]
-        if product_type and brand:
-            keywords.extend(f'{product_type} {brand} {value}' for value in size_or_color)
-        keywords = list(dict.fromkeys(value.casefold() for value in keywords if value and len(value) <= 100))
+        keywords = search_phrases(search_title, product_type, brand, alias, fields, ua,
+                                  grouped=bool(offer.get('group_id')), has_photo=offer.find('picture') is not None)
         details = []
         if brand:
             details.append(('Бренд', f'{brand} ({alias})' if alias and alias.casefold() != brand.casefold() else brand))
@@ -216,5 +297,5 @@ def enrich_offer(offer, category, category_parent):
             description += '<p>' + '<br>'.join(escape(localized(line, ua)) for line in lines) + '</p>'
         suffix = '_ua' if ua else ''
         set_field(offer, 'name' + suffix, title)
-        set_field(offer, 'keywords' + suffix, ', '.join(keywords))
+        set_field(offer, 'keywords' + suffix, keywords)
         set_field(offer, 'description' + suffix, description)
