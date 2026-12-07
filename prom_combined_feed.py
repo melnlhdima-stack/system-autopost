@@ -48,7 +48,8 @@ def stock(offer, available, quantity):
 
 def offer_rows(payload, categories=None):
     stack = []
-    for event, node in SafeXML.iterparse(BytesIO(payload), events=('start', 'end')):
+    # Only AutoPost snapshots reach this reader. External supplier XML is parsed separately.
+    for event, node in XML.iterparse(BytesIO(payload), events=('start', 'end')):
         if event == 'start':
             stack.append(node)
             continue
