@@ -89,7 +89,7 @@ GUIDANCE_LENGTH = tuple(sum(len(heading) + sum(len(label) + len(text) + 3 for la
 MARKUP = re.compile(r'<[^>]*>')
 
 
-def expanded_description(description, supplier_lines, *, ua):
+def expanded_description(description, supplier_lines, *, ua, supplier_first=False):
     language = 0 if ua else 1
     line_budget = 10000 - len(MARKUP.sub('', description)) - GUIDANCE_LENGTH[language] - 80
     lines = []
@@ -103,5 +103,12 @@ def expanded_description(description, supplier_lines, *, ua):
         line_budget -= len(value) + 1
     if lines:
         heading = '📋 Дані та заміри від постачальника' if ua else '📋 Данные и замеры поставщика'
-        description += f'<h3>{heading}</h3><ul>' + ''.join(f'<li>{line}</li>' for line in lines) + '</ul>'
+        if supplier_first:
+            heading = '📋 Деталі моделі' if ua else '📋 Детали модели'
+        supplier_details = f'<h3>{heading}</h3><ul>' + ''.join(f'<li>{line}</li>' for line in lines) + '</ul>'
+        if supplier_first:
+            title, separator, details = description.partition('</p>')
+            description = title + separator + supplier_details + details
+        else:
+            description += supplier_details
     return description + GUIDANCE_HTML[language]

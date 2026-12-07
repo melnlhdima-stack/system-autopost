@@ -210,7 +210,7 @@ def search_phrases(search_title, product_type, brand, alias, fields, ua, *, grou
     return ', '.join(tuple(queries)[:35])
 
 
-def enrich_offer(offer, category, category_parent):
+def enrich_offer(offer, category, category_parent, *, seller_style=False):
     raw = pricing_label(offer.findtext('name_ua') or offer.findtext('name'))
     source, brand = detected_brand(offer, raw, category)
     alias = ALIASES.get(brand.casefold(), '')
@@ -258,11 +258,27 @@ def enrich_offer(offer, category, category_parent):
                   and (names[0] != 'Розмір' or not offer.get('group_id'))
                   and value.casefold() not in title.casefold()]
         title = ukrainian_brand_title(title, brand, alias)
+        if seller_style:
+            if brand:
+                brand_label = ukrainian_brand_title(brand, brand, alias)
+                brand_pattern = rf'(?<!\w){re.escape(brand)}(?!\w)'
+                if brand_label != brand:
+                    brand_pattern = rf'{re.escape(brand_label)}|{brand_pattern}'
+                remainder = re.sub(brand_pattern, '', title, count=1, flags=re.I).strip(' ,–—')
+                title = ' '.join(filter(None, (brand_label, remainder)))
+            else:
+                category_label = localized(category, ua)
+                if category_label and category_label.casefold() not in title.casefold():
+                    title = f'{category_label} — {title}'
+                elif product_type and title.casefold().startswith(product_type.casefold() + ' '):
+                    title = f'{title[len(product_type):].strip()} — {product_type}'
         search_title = title if len(title) <= 100 else title[:101].rsplit(' ', 1)[0] or title[:100]
         fact_phrases = [f'{product_type} {alias}' if product_type and alias else '']
         fact_phrases += extras
         fact_phrases += [localized(value, ua) for names, value in fields.items()
                          if names[0] in ('Сезон', 'Країна виробник')]
+        if seller_style:
+            fact_phrases.reverse()
         title = exact_title(title, fact_phrases, ua=ua, has_photo=offer.find('picture') is not None,
                             preserve=brand_end(title, alias))
         keywords = search_phrases(search_title, product_type, brand, alias, fields, ua,
@@ -275,7 +291,7 @@ def enrich_offer(offer, category, category_parent):
         if category:
             details.append(('Категорія' if ua else 'Категория', localized(category, ua)))
         description = f'<p><strong>{escape(search_title)}</strong></p>'
-        if product_type:
+        if product_type and not seller_style:
             heading = 'Про товар' if ua else 'О товаре'
             label = 'Тип виробу' if ua else 'Тип изделия'
             description += f'<h3>{heading}</h3><p>{label} — {escape(product_type)}.'
@@ -283,7 +299,7 @@ def enrich_offer(offer, category, category_parent):
                 description += f' {escape(brand)}' + (f' ({escape(alias)})' if alias else '') + '.'
             description += '</p>'
         if details:
-            heading = 'Характеристики'
+            heading = ('Параметри моделі' if ua else 'Параметры модели') if seller_style else 'Характеристики'
             description += f'<p><strong>{heading}</strong></p><ul>'
             description += ''.join(f'<li><strong>{escape(label)}</strong> — {escape(value)}</li>' for label, value in details)
             description += '</ul>'
@@ -293,7 +309,8 @@ def enrich_offer(offer, category, category_parent):
             advice = ('Звірте доступний розмір із замірами в описі або уточніть заміри перед замовленням.'
                       if ua else 'Сверьте доступный размер с замерами в описании или уточните их перед заказом.')
             description += f'<h3>{heading}</h3><p>{escape(sizes)}. {advice}</p>'
-        description = expanded_description(description, (localized(line, ua) for line in lines), ua=ua)
+        description = expanded_description(description, (localized(line, ua) for line in lines),
+                                           ua=ua, supplier_first=seller_style)
         suffix = '_ua' if ua else ''
         set_field(offer, 'name' + suffix, title)
         set_field(offer, 'keywords' + suffix, keywords)

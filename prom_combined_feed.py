@@ -302,7 +302,8 @@ def iter_listing_xml(payload, settings):
         category = by_id.get(identifier)
         parent = by_id.get(category.get('parentId')) if category is not None else None
         enrich_offer(offer, (category.text or '') if category is not None else '',
-                     (parent.text or '') if parent is not None else '')
+                     (parent.text or '') if parent is not None else '',
+                     seller_style=settings.get('content_style') == 'seller')
         chunk.extend(offer_xml(offer))
         if len(chunk) >= 256 * 1024:
             yield bytes(chunk)
