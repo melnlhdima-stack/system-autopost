@@ -302,10 +302,10 @@ def iter_listing_xml(payload, settings):
     yield b'</offers>' + footer
 
 
-def gzip_chunks(chunks):
+def gzip_chunks(chunks, *, level=1):
     from zlib import compressobj
 
-    compressor = compressobj(level=1, wbits=31)
+    compressor = compressobj(level=level, wbits=31)
     for chunk in chunks:
         data = compressor.compress(chunk)
         if data:

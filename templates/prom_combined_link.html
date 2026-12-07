@@ -1,8 +1,9 @@
 {% macro xml_link(token) %}
 {% set xml_url = url_for('prom_combined_xml', token=token, _external=true, _scheme='https') %}
+{% set archive_url = url_for('prom_combined_archive', token=token, _external=true, _scheme='https') %}
 <div data-prom-feed-link>
-    <label>XML-посилання для імпорту в Prom.ua
-        <input type="url" value="{{ xml_url }}" readonly>
+    <label>Посилання на GZIP-архів для імпорту в Prom.ua
+        <input type="url" value="{{ archive_url }}" readonly>
     </label>
     <div class="form-actions">
         <button type="button">Скопіювати посилання</button>

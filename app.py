@@ -69,7 +69,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_combined_xml', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -569,8 +569,13 @@ def prom_combined_settings():
                            csrf=session['csrf'])
 
 
+@app.get('/prom/combined/<token>.xml.gz')
+def prom_combined_archive(token):
+    return prom_combined_xml(token, archive=True)
+
+
 @app.get('/prom/combined/<token>.xml')
-def prom_combined_xml(token):
+def prom_combined_xml(token, archive=False):
     from defusedxml.common import DefusedXmlException
     from xml.etree.ElementTree import ParseError
 
@@ -584,6 +589,10 @@ def prom_combined_xml(token):
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
     if payload is None:
         abort(404)
+    if archive:
+        return Response(prom_combined_feed.gzip_chunks(payload, level=4), mimetype='application/gzip',
+                        headers={'Cache-Control': 'no-store',
+                                 'Content-Disposition': 'attachment; filename="prom-feed.xml.gz"'})
     headers = {'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding'}
     if request.accept_encodings['gzip'] > 0:
         headers['Content-Encoding'] = 'gzip'
