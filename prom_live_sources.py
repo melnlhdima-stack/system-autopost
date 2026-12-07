@@ -21,7 +21,7 @@ def price_amount(value):
     return price if price.is_finite() and price > 0 else None
 
 
-def from_ybox(data):
+def from_ybox(data, limits=None):
     root = XML.Element('yml_catalog')
     shop = XML.SubElement(root, 'shop')
     categories = XML.SubElement(shop, 'categories')
@@ -40,7 +40,9 @@ def from_ybox(data):
             if row[12] != '+' or currency != 'UAH':
                 continue
             cost = price_amount(value)
-            rate = next((rate for limit, rate in YBOX_TIERS if cost and cost <= limit), None)
+            if cost is None or (limits and not limits[0] <= cost <= limits[1]):
+                continue
+            rate = next((rate for limit, rate in YBOX_TIERS if cost <= limit), None)
             if rate is None:
                 continue
             price = (cost * (100 + rate) / 100).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
@@ -71,11 +73,11 @@ def from_ybox(data):
     return XML.tostring(root, encoding='utf-8')
 
 
-def normalize(data, hostname):
+def normalize(data, hostname, limits=None):
     if hostname == 'vladlhvr.1b.app':
-        return from_ybox(data)
+        return from_ybox(data, limits)
 
-    limits = LIMITS.get(hostname)
+    limits = limits if limits is not None else LIMITS.get(hostname)
     root = XML.Element('yml_catalog')
     shop = XML.SubElement(root, 'shop')
     categories = XML.SubElement(shop, 'categories')
