@@ -584,7 +584,10 @@ def prom_combined_xml(token, archive=False):
         abort(404)
     try:
         payload = prom_combined_feed.read_feed(
-            get_db, lambda url: download_feed(url, timeout=12, user_agent='Mozilla/5.0'), token, stream=True)
+            get_db, lambda url: download_feed(
+                url, timeout=45 if urlsplit(url).hostname in ('opt-drop.com', 'dropt.in.ua') else 12,
+                max_bytes=128 * 1024 * 1024 if urlsplit(url).hostname in ('opt-drop.com', 'dropt.in.ua') else 25 * 1024 * 1024,
+                user_agent='Mozilla/5.0'), token, stream=True)
     except (psycopg2.Error, OSError, RuntimeError, ValueError, InvalidOperation, HTTPException, ParseError, DefusedXmlException) as exc:
         app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})

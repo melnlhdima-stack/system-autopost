@@ -1,0 +1,97 @@
+"""Normalize supplier-specific catalogs for the mixed Prom feed."""
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+from io import BytesIO
+from xml.etree import ElementTree as XML
+
+from defusedxml import ElementTree as SafeXML
+from openpyxl import load_workbook
+
+YBOX_TIERS = (
+    (100, 100), (250, 80), (500, 60), (750, 50), (1000, 37),
+    (1500, 32), (2000, 29), (4000, 25), (6000, 20), (10000, 18),
+)
+LIMITS = {'opt-drop.com': (450, 4500), 'drop-ship.in.ua': (450, 4000)}
+
+
+def price_amount(value):
+    try:
+        price = Decimal(str(value).strip().replace(',', '.'))
+    except InvalidOperation:
+        return None
+    return price if price.is_finite() and price > 0 else None
+
+
+def from_ybox(data):
+    root = XML.Element('yml_catalog')
+    shop = XML.SubElement(root, 'shop')
+    categories = XML.SubElement(shop, 'categories')
+    offers = XML.SubElement(shop, 'offers')
+    workbook = load_workbook(BytesIO(data), read_only=True, data_only=True)
+    try:
+        for row in workbook['Export Groups Sheet'].iter_rows(min_row=2, values_only=True):
+            identifier, name, _, parent, *_ = row
+            if identifier and name:
+                attrib = {'id': str(identifier)}
+                if parent:
+                    attrib['parentId'] = str(parent)
+                XML.SubElement(categories, 'category', attrib).text = str(name)
+        for row in workbook['Export Products Sheet'].iter_rows(min_row=2, values_only=True):
+            sku, title, description, _, value, currency, _, quantity = row[:8]
+            if row[12] != '+' or currency != 'UAH':
+                continue
+            cost = price_amount(value)
+            rate = next((rate for limit, rate in YBOX_TIERS if cost and cost <= limit), None)
+            if rate is None:
+                continue
+            price = (cost * (100 + rate) / 100).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
+            offer = XML.SubElement(offers, 'offer', id=str(row[20] or row[19]), available='true')
+            if row[23]:
+                offer.set('group_id', str(row[23]))
+            for tag, field in (
+                ('vendorCode', sku), ('name', title), ('name_ua', row[24]),
+                ('description', description), ('description_ua', row[25]),
+                ('price', price), ('currencyId', currency), ('categoryId', row[16]),
+                ('vendor', row[14]), ('country_of_origin', row[15]),
+                ('quantity_in_stock', row[26] if row[26] is not None else quantity),
+            ):
+                if field is not None and field != '':
+                    XML.SubElement(offer, tag).text = str(field)
+            for image in str(row[11] or '').split(','):
+                if image.strip().startswith(('https://', 'http://')):
+                    XML.SubElement(offer, 'picture').text = image.strip()
+            for offset in range(27, len(row) - 2, 3):
+                label, unit, value = row[offset:offset + 3]
+                if label and value is not None:
+                    param = XML.SubElement(offer, 'param', name=str(label))
+                    if unit:
+                        param.set('unit', str(unit))
+                    param.text = str(value)
+    finally:
+        workbook.close()
+    return XML.tostring(root, encoding='utf-8')
+
+
+def normalize(data, hostname):
+    if hostname == 'vladlhvr.1b.app':
+        return from_ybox(data)
+
+    limits = LIMITS.get(hostname)
+    root = XML.Element('yml_catalog')
+    shop = XML.SubElement(root, 'shop')
+    categories = XML.SubElement(shop, 'categories')
+    offers = XML.SubElement(shop, 'offers')
+    for _, item in SafeXML.iterparse(BytesIO(data), events=('end',)):
+        if item.tag == 'category':
+            categories.append(XML.Element('category', item.attrib))
+            categories[-1].text = item.text
+        elif item.tag == 'offer':
+            price = price_amount(item.findtext('price'))
+            if (item.get('available') == 'true' and item.findtext('currencyId') == 'UAH'
+                    and price is not None and (limits is None or limits[0] <= price <= limits[1])):
+                quantity = item.find('stock_quantity')
+                if quantity is not None and item.find('quantity_in_stock') is None:
+                    quantity.tag = 'quantity_in_stock'
+                item.find('price').text = str(price)
+                offers.append(XML.fromstring(XML.tostring(item, encoding='utf-8')))
+            item.clear()
+    return XML.tostring(root, encoding='utf-8')

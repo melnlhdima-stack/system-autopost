@@ -16,8 +16,11 @@ import logging
 import re
 from xml.etree import ElementTree as XML
 from zoneinfo import ZoneInfo
+from urllib.parse import urlsplit
 
 from defusedxml import ElementTree as SafeXML
+
+import prom_live_sources
 
 
 MAX_SOURCES = 20
@@ -209,8 +212,14 @@ def read_feed(get_db, download, token, *, stream=False):
         payload = unpack_snapshot(snapshot)
         if payload is not None and fresh:
             return apply_settings(payload, settings, stream=stream)
+        def read_source(url):
+            data = download(url)
+            if settings.get('mixed_catalog'):
+                return prom_live_sources.normalize(data, urlsplit(url).hostname)
+            return data
+
         with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
-            feeds = list(pool.map(download, sources))
+            feeds = list(pool.map(read_source, sources))
         payload = merge(feeds, payload)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (compress(payload, compresslevel=1), token))
@@ -283,6 +292,8 @@ def iter_listing_xml(payload, settings):
     skipped_prices = 0
     for offer in offer_rows(payload):
         identifier = offer.findtext('categoryId')
+        if settings.get('mixed_catalog') and offer.get('available') != 'true':
+            continue
         if filter_categories and identifier not in selected:
             continue
         price = offer.find('price')
