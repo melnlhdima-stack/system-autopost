@@ -253,32 +253,17 @@ def read_settings(form, category_ids, supplier_count):
 
 
 def apply_settings(payload, settings, *, stream=False):
-    original_categories = []
+    chunks = iter_listing_xml(payload, settings)
+    return chunks if stream else b''.join(chunks)
+
+
+def iter_listing_xml(payload, settings):
     selected = set(settings.get('categories', ()))
     filter_categories = 'categories' in settings
-    category_lookup = {}
-    with TemporaryFile() as offers:
-        for offer in offer_rows(payload, original_categories):
-            identifier = offer.findtext('categoryId')
-            if filter_categories and identifier not in selected:
-                continue
-            if not category_lookup:
-                category_lookup = {category.get('id'): category for category in original_categories}
-            category = category_lookup.get(identifier)
-            parent = category_lookup.get(category.get('parentId')) if category is not None else None
-            enrich_offer(offer, (category.text or '') if category is not None else '',
-                         (parent.text or '') if parent is not None else '')
-            rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
-            if 'margin' in rule:
-                price = offer.find('price')
-                cost = Decimal(price.text.replace(',', '.'))
-                config = {'commission': rule.get('commission', '0'),
-                          'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
-                price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
-            offers.write(offer_xml(offer))
-        root = SafeXML.fromstring(payload.split(b'<offers>', 1)[0] + b'<offers /></shop></yml_catalog>')
-        categories = root.find('./shop/categories')
-        by_id = {category.get('id'): category for category in original_categories}
+    root = SafeXML.fromstring(payload.split(b'<offers>', 1)[0] + b'<offers /></shop></yml_catalog>')
+    categories = root.find('./shop/categories')
+    by_id = {category.get('id'): category for category in categories}
+    if filter_categories:
         required = set(selected)
         for identifier in selected:
             while identifier in by_id:
@@ -287,6 +272,42 @@ def apply_settings(payload, settings, *, stream=False):
                     break
                 required.add(identifier)
         for category in list(categories):
-            if filter_categories and category.get('id') not in required:
+            if category.get('id') not in required:
                 categories.remove(category)
-        return write_catalog(root, offers, stream=stream)
+
+    header, footer = XML.tostring(root, encoding='utf-8', xml_declaration=True).rsplit(b'<offers />', 1)
+    yield header + b'<offers>'
+    chunk = bytearray()
+    for offer in offer_rows(payload):
+        identifier = offer.findtext('categoryId')
+        if filter_categories and identifier not in selected:
+            continue
+        category = by_id.get(identifier)
+        parent = by_id.get(category.get('parentId')) if category is not None else None
+        enrich_offer(offer, (category.text or '') if category is not None else '',
+                     (parent.text or '') if parent is not None else '')
+        rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
+        if 'margin' in rule:
+            price = offer.find('price')
+            cost = Decimal(price.text.replace(',', '.'))
+            config = {'commission': rule.get('commission', '0'),
+                      'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
+            price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
+        chunk.extend(offer_xml(offer))
+        if len(chunk) >= 256 * 1024:
+            yield bytes(chunk)
+            chunk.clear()
+    if chunk:
+        yield bytes(chunk)
+    yield b'</offers>' + footer
+
+
+def gzip_chunks(chunks):
+    from zlib import compressobj
+
+    compressor = compressobj(level=1, wbits=31)
+    for chunk in chunks:
+        data = compressor.compress(chunk)
+        if data:
+            yield data
+    yield compressor.flush()

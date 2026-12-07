@@ -32,7 +32,7 @@ import epicentr_views
 import prom_multi_views
 import prom_store_jobs
 from psycopg2.extras import RealDictCursor, Json, execute_values
-from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort, send_file
+from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
 
 app = Flask(__name__)
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', '')
@@ -584,9 +584,11 @@ def prom_combined_xml(token):
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
     if payload is None:
         abort(404)
-    response = send_file(payload, mimetype='application/xml', conditional=False)
-    response.headers['Cache-Control'] = 'no-store'
-    return response
+    headers = {'Cache-Control': 'no-store', 'Vary': 'Accept-Encoding'}
+    if request.accept_encodings['gzip'] > 0:
+        headers['Content-Encoding'] = 'gzip'
+        payload = prom_combined_feed.gzip_chunks(payload)
+    return Response(payload, mimetype='application/xml', headers=headers)
 
 
 @app.get('/prom/feeds/<token>.xml')
