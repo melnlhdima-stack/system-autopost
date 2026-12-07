@@ -6,6 +6,7 @@ from xml.etree.ElementTree import SubElement
 
 from marketplace_pricing import BRAND_IN_TITLE, PRICING_BRANDS, pricing_brand, pricing_label
 from prom_export import BRAND_UKRAINIAN, ukrainian_brand_title
+from prom_listing_descriptions import expanded_description
 from prom_listing_titles import brand_end, exact_title
 
 
@@ -292,9 +293,7 @@ def enrich_offer(offer, category, category_parent):
             advice = ('Звірте доступний розмір із замірами в описі або уточніть заміри перед замовленням.'
                       if ua else 'Сверьте доступный размер с замерами в описании или уточните их перед заказом.')
             description += f'<h3>{heading}</h3><p>{escape(sizes)}. {advice}</p>'
-        if lines:
-            description += '<p><strong>' + ('Деталі від постачальника' if ua else 'Данные поставщика') + '</strong></p>'
-            description += '<p>' + '<br>'.join(escape(localized(line, ua)) for line in lines) + '</p>'
+        description = expanded_description(description, (localized(line, ua) for line in lines), ua=ua)
         suffix = '_ua' if ua else ''
         set_field(offer, 'name' + suffix, title)
         set_field(offer, 'keywords' + suffix, keywords)

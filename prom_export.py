@@ -7,6 +7,7 @@ import re
 from xml.etree.ElementTree import Element, SubElement, tostring
 from zoneinfo import ZoneInfo
 
+from prom_listing_descriptions import expanded_description
 from prom_listing_titles import brand_end, exact_title
 
 MAX_PRODUCTS = 1000
@@ -139,7 +140,7 @@ def build_feed(products, portal_category_id=None):
                 ('description_ua', ukrainian),
             ):
                 SubElement(offer, tag).text = f'{marker}:{len(descriptions)}'
-                descriptions.append(description)
+                descriptions.append(expanded_description(description, (), ua=tag.endswith('_ua')))
         if quantity is not None:
             SubElement(offer, 'quantity_in_stock').text = str(quantity if available else 0)
         images = product['images']

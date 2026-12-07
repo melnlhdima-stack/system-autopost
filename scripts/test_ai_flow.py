@@ -660,8 +660,11 @@ def main():
         assert offer.findtext('keywords_ua') == result['keywords']
         assert offer.findtext('name_ua').startswith(result['seo_title'])
         assert len(offer.findtext('name_ua')) == 130
-        assert offer.findtext('description_ua') == '<p>Тепла &amp; легка</p>'
-        assert [node.text for node in offer.findall('description')] == ['<p>Тёплая &amp; лёгкая</p>']
+        assert offer.findtext('description_ua').startswith('<p>Тепла &amp; легка</p>')
+        assert 'Як підібрати розмір' in offer.findtext('description_ua')
+        assert len(offer.findall('description')) == 1
+        assert offer.findtext('description').startswith('<p>Тёплая &amp; лёгкая</p>')
+        assert 'Как подобрать размер' in offer.findtext('description')
         assert offer.findtext("param[@name='Розмір']") == 'M'
         assert offer.findtext("param[@name='Сезон']") == 'Зима'
         await prom_import_builder.enrich_product_with_ai(product, {**config, 'store_id': 'store-b'})
