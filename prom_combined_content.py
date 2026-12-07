@@ -1,5 +1,6 @@
 """Build Prom listing content from the facts supplied with each combined offer."""
 import re
+from functools import lru_cache
 from html import escape, unescape
 from xml.etree.ElementTree import SubElement
 
@@ -84,6 +85,7 @@ OBSERVABLE = (
 )
 
 
+@lru_cache(maxsize=8192)
 def localized(text, ua):
     for left, right in LOCALIZATION:
         old, new = (right, left) if ua else (left, right)
@@ -111,6 +113,13 @@ def detected_brand(offer, title, category):
         category_brand = 'Louis Vuitton'
     category_brand = category_brand if category_brand.casefold() in ALIASES else ''
     return source, pricing_brand({'brand': vendor or (max(title_matches, key=len) if title_matches else category_brand)})
+
+
+@lru_cache(maxsize=4096)
+def description_lines(description):
+    lines = (pricing_label(line) for line in re.split(r'<br\s*/?>|</p>|\n', unescape(description), flags=re.I))
+    cleaned = (re.sub(r'<[^>]+>', '', line).strip() for line in lines)
+    return tuple(line for line in cleaned if line)
 
 
 def enrich_offer(offer, category, category_parent):
@@ -150,10 +159,7 @@ def enrich_offer(offer, category, category_parent):
         set_field(offer, 'vendor', brand)
     elif (offer.findtext('vendor') or '').strip().casefold() in ('власне виробництво', 'собственное производство'):
         offer.remove(offer.find('vendor'))
-    raw_description = unescape(offer.findtext('description') or '')
-    lines = [pricing_label(line) for line in re.split(r'<br\s*/?>|</p>|\n', raw_description, flags=re.I)]
-    lines = [re.sub(r'<[^>]+>', '', line).strip() for line in lines]
-    lines = [line for line in lines if line]
+    lines = description_lines(offer.findtext('description') or '')
     for ua in (True, False):
         product_type = kind[0 if ua else 1]
         title = localized(source, ua)
