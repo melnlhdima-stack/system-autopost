@@ -95,12 +95,12 @@ def write_catalog(root, offers, *, stream=False):
     return data
 
 
-def merge(sources, previous=None):
+def merge(sources, previous=None, *, reserve_ids=None):
     with TemporaryFile() as offers:
-        return merge_to_file(sources, previous, offers)
+        return merge_to_file(sources, previous, offers, reserve_ids=reserve_ids)
 
 
-def merge_to_file(sources, previous, offers):
+def merge_to_file(sources, previous, offers, *, reserve_ids=None):
     now = datetime.now(ZoneInfo('Europe/Kyiv'))
     root = XML.Element('yml_catalog', date=now.strftime('%Y-%m-%d %H:%M'))
     shop = XML.SubElement(root, 'shop')
@@ -134,6 +134,8 @@ def merge_to_file(sources, previous, offers):
             categories.append(category)
             category_ids.add(identifier)
         for offer in offer_list.findall('item' if easy_drop else 'offer'):
+            if offer.attrib.pop('_reserve', None) is not None and (source, offer.get('id')) not in (reserve_ids or ()):
+                continue
             identifier = namespaced_id(source, offer.get('id'))
             if identifier in offer_ids:
                 raise ValueError('Duplicate supplier offer')
@@ -194,6 +196,20 @@ def merge_to_file(sources, previous, offers):
     return write_catalog(root, offers)
 
 
+def select_reserve(feeds, target):
+    primary = 0
+    reserve = []
+    for source, feed in enumerate(feeds, 1):
+        for offer in offer_rows(feed):
+            identifier = offer.get('id')
+            if offer.get('_reserve'):
+                reserve.append((source, identifier))
+            else:
+                primary += 1
+    reserve.sort(key=lambda entry: (entry[0], int(entry[1])))
+    return set(reserve[:max(0, target - primary)])
+
+
 def unpack_snapshot(payload):
     if payload is None:
         return None
@@ -209,9 +225,8 @@ def read_feed(get_db, download, token, *, stream=False):
         if row is None:
             return None
         sources, snapshot, fresh, settings = row
-        payload = unpack_snapshot(snapshot)
-        if payload is not None and fresh:
-            return apply_settings(payload, settings, stream=stream)
+        if snapshot is not None and fresh:
+            return apply_settings(unpack_snapshot(snapshot), settings, stream=stream)
         def read_source(url):
             data = download(url)
             if settings.get('mixed_catalog'):
@@ -224,11 +239,12 @@ def read_feed(get_db, download, token, *, stream=False):
                                                                         and rule.get('reserve_outside')))
             return data
 
-        with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
+        mixed = settings.get('mixed_catalog')
+        workers = 2 if mixed else MAX_SOURCES
+        with ThreadPoolExecutor(max_workers=min(workers, len(sources))) as pool:
             feeds = list(pool.map(read_source, sources))
-        if settings.get('mixed_catalog') and settings.get('stock_target'):
-            feeds = prom_live_sources.fill_from_reserve(feeds, settings['stock_target'])
-        payload = merge(feeds, payload)
+        reserve_ids = select_reserve(feeds, settings['stock_target']) if mixed and settings.get('stock_target') else None
+        payload = merge(feeds, unpack_snapshot(snapshot), reserve_ids=reserve_ids)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (compress(payload, compresslevel=1), token))
     return apply_settings(payload, settings, stream=stream)

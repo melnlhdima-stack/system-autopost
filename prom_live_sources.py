@@ -89,57 +89,45 @@ def normalize(data, hostname, limits=None, category_roots=None, outside_limits=N
     root = XML.Element('yml_catalog')
     shop = XML.SubElement(root, 'shop')
     categories = XML.SubElement(shop, 'categories')
-    offers = XML.SubElement(shop, 'offers')
-    for _, item in SafeXML.iterparse(BytesIO(data), events=('end',)):
-        if item.tag == 'category':
-            categories.append(XML.Element('category', item.attrib))
-            categories[-1].text = item.text
-            parent = categories[-1].attrib.pop('parent_id', None)
-            if parent and not categories[-1].get('parentId'):
-                categories[-1].set('parentId', parent)
-        elif item.tag == 'offer':
-            price = price_amount(item.findtext('price'))
-            if (item.get('available') == 'true' and item.findtext('currencyId') == 'UAH'
-                    and price is not None and (in_range(price, limits) or
-                                               (outside_limits is not None and in_range(price, outside_limits)))):
-                quantity = item.find('stock_quantity')
-                if quantity is not None and item.find('quantity_in_stock') is None:
-                    quantity.tag = 'quantity_in_stock'
-                item.find('price').text = str(price)
-                offers.append(XML.fromstring(XML.tostring(item, encoding='utf-8')))
-            item.clear()
-    if category_roots is not None:
-        selected = set(category_roots)
-        while True:
-            children = {c.get('id') for c in categories if c.get('parentId') in selected}
-            if children <= selected:
-                break
-            selected.update(children)
-        filtered = []
-        for offer in offers:
-            is_selected = offer.findtext('categoryId') in selected
-            applicable = limits if is_selected else outside_limits
-            if not is_selected and applicable is None:
+    XML.SubElement(shop, 'offers')
+    selected = None
+    stack = []
+    with BytesIO() as offers:
+        for event, item in SafeXML.iterparse(BytesIO(data), events=('start', 'end')):
+            if event == 'start':
+                stack.append(item)
                 continue
-            if in_range(price_amount(offer.findtext('price')), applicable):
-                if reserve_outside and not is_selected:
-                    offer.set('_reserve', '1')
-                filtered.append(offer)
-        offers[:] = filtered
-    return XML.tostring(root, encoding='utf-8')
-
-
-def fill_from_reserve(feeds, target):
-    catalogs = [SafeXML.fromstring(data) for data in feeds]
-    offers_by_catalog = [catalog.find('./shop/offers') for catalog in catalogs]
-    primary = sum(offer.get('_reserve') is None for offers in offers_by_catalog for offer in offers)
-    remaining = max(0, target - primary)
-    for offers in offers_by_catalog:
-        reserve = sorted((offer for offer in offers if offer.get('_reserve') is not None),
-                         key=lambda offer: int(offer.get('id')))
-        accepted = reserve[:remaining]
-        remaining -= len(accepted)
-        offers[:] = [offer for offer in offers if offer.get('_reserve') is None] + accepted
-        for offer in accepted:
-            del offer.attrib['_reserve']
-    return [XML.tostring(catalog, encoding='utf-8') for catalog in catalogs]
+            stack.pop()
+            if not stack:
+                continue
+            if item.tag == 'category' and stack[-1].tag == 'categories':
+                categories.append(XML.Element('category', item.attrib))
+                categories[-1].text = item.text
+                parent = categories[-1].attrib.pop('parent_id', None)
+                if parent and not categories[-1].get('parentId'):
+                    categories[-1].set('parentId', parent)
+                stack[-1].remove(item)
+            elif item.tag == 'offer' and stack[-1].tag == 'offers':
+                if selected is None and category_roots is not None:
+                    selected = set(category_roots)
+                    while True:
+                        children = {c.get('id') for c in categories if c.get('parentId') in selected}
+                        if children <= selected:
+                            break
+                        selected.update(children)
+                outside = selected is not None and item.findtext('categoryId') not in selected
+                applicable = outside_limits if outside else limits
+                price = price_amount(item.findtext('price'))
+                if (item.get('available') == 'true' and item.findtext('currencyId') == 'UAH'
+                        and price is not None and (not outside or applicable is not None)
+                        and in_range(price, applicable)):
+                    quantity = item.find('stock_quantity')
+                    if quantity is not None and item.find('quantity_in_stock') is None:
+                        quantity.tag = 'quantity_in_stock'
+                    if reserve_outside and outside:
+                        item.set('_reserve', '1')
+                    item.find('price').text = str(price)
+                    offers.write(XML.tostring(item, encoding='utf-8'))
+                stack[-1].remove(item)
+        start, end = XML.tostring(root, encoding='utf-8').rsplit(b'<offers />', 1)
+        return b''.join((start, b'<offers>', offers.getbuffer(), b'</offers>', end))
