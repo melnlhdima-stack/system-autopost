@@ -1,6 +1,8 @@
 """Normalize supplier-specific catalogs for the mixed Prom feed."""
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from io import BytesIO
+from shutil import copyfileobj
+from tempfile import TemporaryFile
 from xml.etree import ElementTree as XML
 
 from defusedxml import ElementTree as SafeXML
@@ -81,9 +83,14 @@ def in_range(price, limits):
 
 
 def normalize(data, hostname, limits=None, category_roots=None, outside_limits=None,
-              *, reserve_outside=False):
+              *, reserve_outside=False, destination=None):
     if hostname == 'vladlhvr.1b.app':
-        return from_ybox(data.read() if hasattr(data, "read") else data, limits)
+        payload = from_ybox(data.read() if hasattr(data, "read") else data, limits)
+        if destination is None:
+            return payload
+        destination.write(payload)
+        destination.seek(0)
+        return None
 
     limits = limits if limits is not None else LIMITS.get(hostname)
     root = XML.Element('yml_catalog')
@@ -92,7 +99,7 @@ def normalize(data, hostname, limits=None, category_roots=None, outside_limits=N
     XML.SubElement(shop, 'offers')
     selected = None
     stack = []
-    with BytesIO() as offers:
+    with TemporaryFile() as offers:
         for event, item in SafeXML.iterparse(data if hasattr(data, 'read') else BytesIO(data), events=('start', 'end')):
             if event == 'start':
                 stack.append(item)
@@ -130,4 +137,11 @@ def normalize(data, hostname, limits=None, category_roots=None, outside_limits=N
                     offers.write(XML.tostring(item, encoding='utf-8'))
                 stack[-1].remove(item)
         start, end = XML.tostring(root, encoding='utf-8').rsplit(b'<offers />', 1)
-        return b''.join((start, b'<offers>', offers.getbuffer(), b'</offers>', end))
+        offers.seek(0)
+        if destination is None:
+            return b''.join((start, b'<offers>', offers.read(), b'</offers>', end))
+        destination.write(start + b'<offers>')
+        copyfileobj(offers, destination, 256 * 1024)
+        destination.write(b'</offers>' + end)
+        destination.seek(0)
+        return None

@@ -1,13 +1,13 @@
 """Live Prom export from a fixed, ordered set of supplier sources."""
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 
 from marketplace_pricing import adjusted_price
 from prom_combined_content import enrich_offer
-from gzip import compress, decompress
+from gzip import GzipFile, compress, decompress
 from html import unescape
 from io import BytesIO
 from itertools import chain
@@ -55,7 +55,10 @@ def stock(offer, available, quantity):
 def offer_rows(payload, categories=None):
     stack = []
     # Only AutoPost snapshots reach this reader. External supplier XML is parsed separately.
-    for event, node in XML.iterparse(BytesIO(payload), events=('start', 'end')):
+    source = payload if hasattr(payload, 'read') else BytesIO(payload)
+    if source is payload:
+        source.seek(0)
+    for event, node in XML.iterparse(source, events=('start', 'end')):
         if event == 'start':
             stack.append(node)
             continue
@@ -101,7 +104,7 @@ def merge(sources, previous=None, *, reserve_ids=None, normalized=False):
         return merge_to_file(sources, previous, offers, reserve_ids=reserve_ids, normalized=normalized)
 
 
-def merge_to_file(sources, previous, offers, *, reserve_ids=None, normalized=False):
+def merge_to_file(sources, previous, offers, *, reserve_ids=None, normalized=False, stream=False):
     now = datetime.now(ZoneInfo('Europe/Kyiv'))
     root = XML.Element('yml_catalog', date=now.strftime('%Y-%m-%d %H:%M'))
     shop = XML.SubElement(root, 'shop')
@@ -202,7 +205,7 @@ def merge_to_file(sources, previous, offers, *, reserve_ids=None, normalized=Fal
         for category in previous_categories:
             if category.get('id') not in category_ids:
                 categories.append(category)
-    return write_catalog(root, offers)
+    return write_catalog(root, offers, stream=stream)
 
 
 def select_reserve(feeds, target):
@@ -234,34 +237,57 @@ def read_feed(get_db, download, token, *, stream=False, download_to_file=None):
         if row is None:
             return None
         sources, snapshot, fresh, settings = row
-        if snapshot is not None and fresh:
-            return apply_settings(unpack_snapshot(snapshot), settings, stream=stream)
         mixed = settings.get('mixed_catalog')
+        if snapshot is not None and fresh:
+            if mixed:
+                return apply_compressed_snapshot(bytes(snapshot), settings, stream=stream)
+            return apply_settings(unpack_snapshot(snapshot), settings, stream=stream)
         if mixed:
-            feeds = []
-            for url in sources:
-                hostname = urlsplit(url).hostname
-                rule = settings.get('source_selection', {}).get(hostname, {})
-                with TemporaryFile() as source:
-                    if download_to_file is None:
-                        source.write(download(url))
-                        source.seek(0)
-                    else:
-                        download_to_file(url, source)
-                    feeds.append(prom_live_sources.normalize(
-                        source, hostname, rule.get('purchase_price_range'), rule.get('category_roots'),
-                        rule.get('outside_category_price_range'),
-                        reserve_outside=bool(settings.get('stock_target') and rule.get('reserve_outside'))))
-            reserve_ids = select_reserve(feeds, settings['stock_target']) if settings.get('stock_target') else None
-            payload = merge(feeds, reserve_ids=reserve_ids, normalized=True)
+            with ExitStack() as stack:
+                feeds = []
+                for url in sources:
+                    hostname = urlsplit(url).hostname
+                    rule = settings.get('source_selection', {}).get(hostname, {})
+                    normalized = stack.enter_context(TemporaryFile())
+                    with TemporaryFile() as source:
+                        if download_to_file is None:
+                            source.write(download(url))
+                            source.seek(0)
+                        else:
+                            download_to_file(url, source)
+                        prom_live_sources.normalize(
+                            source, hostname, rule.get('purchase_price_range'), rule.get('category_roots'),
+                            rule.get('outside_category_price_range'),
+                            reserve_outside=bool(settings.get('stock_target') and rule.get('reserve_outside')),
+                            destination=normalized)
+                    feeds.append(normalized)
+                reserve_ids = select_reserve(feeds, settings['stock_target']) if settings.get('stock_target') else None
+                offers = stack.enter_context(TemporaryFile())
+                merged = stack.enter_context(merge_to_file(
+                    feeds, None, offers, reserve_ids=reserve_ids, normalized=True, stream=True))
+                packed = BytesIO()
+                with GzipFile(fileobj=packed, mode='wb', compresslevel=1) as zipped:
+                    copyfileobj(merged, zipped, 256 * 1024)
+                compressed = packed.getvalue()
         else:
             with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
                 feeds = list(pool.map(download, sources))
             payload = merge(feeds, unpack_snapshot(snapshot))
-        del feeds
+            compressed = compress(payload, compresslevel=1)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
-                       WHERE token=%s""", (compress(payload, compresslevel=1), token))
+                       WHERE token=%s""", (compressed, token))
+    if mixed:
+        return apply_compressed_snapshot(compressed, settings, stream=stream)
     return apply_settings(payload, settings, stream=stream)
+
+
+def apply_compressed_snapshot(payload, settings, *, stream):
+    def chunks():
+        with GzipFile(fileobj=BytesIO(payload)) as source:
+            yield from iter_listing_xml(source, settings)
+
+    return chunks() if stream else b''.join(chunks())
+
 
 def category_rows(payload):
     categories = []
@@ -309,7 +335,17 @@ def apply_settings(payload, settings, *, stream=False):
 def iter_listing_xml(payload, settings):
     selected = set(settings.get('categories', ()))
     filter_categories = 'categories' in settings
-    root = SafeXML.fromstring(payload.split(b'<offers>', 1)[0] + b'<offers /></shop></yml_catalog>')
+    if hasattr(payload, 'read'):
+        prefix = bytearray()
+        while b'<offers>' not in prefix:
+            chunk = payload.read(65536)
+            if not chunk:
+                raise ValueError('Missing offers section in snapshot')
+            prefix.extend(chunk)
+        start = bytes(prefix.split(b'<offers>', 1)[0])
+    else:
+        start = payload.split(b'<offers>', 1)[0]
+    root = SafeXML.fromstring(start + b'<offers /></shop></yml_catalog>')
     categories = root.find('./shop/categories')
     by_id = {category.get('id'): category for category in categories}
     if filter_categories:
