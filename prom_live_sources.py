@@ -73,7 +73,7 @@ def from_ybox(data, limits=None):
     return XML.tostring(root, encoding='utf-8')
 
 
-def normalize(data, hostname, limits=None):
+def normalize(data, hostname, limits=None, category_roots=None):
     if hostname == 'vladlhvr.1b.app':
         return from_ybox(data, limits)
 
@@ -86,6 +86,9 @@ def normalize(data, hostname, limits=None):
         if item.tag == 'category':
             categories.append(XML.Element('category', item.attrib))
             categories[-1].text = item.text
+            parent = categories[-1].attrib.pop('parent_id', None)
+            if parent and not categories[-1].get('parentId'):
+                categories[-1].set('parentId', parent)
         elif item.tag == 'offer':
             price = price_amount(item.findtext('price'))
             if (item.get('available') == 'true' and item.findtext('currencyId') == 'UAH'
@@ -96,4 +99,12 @@ def normalize(data, hostname, limits=None):
                 item.find('price').text = str(price)
                 offers.append(XML.fromstring(XML.tostring(item, encoding='utf-8')))
             item.clear()
+    if category_roots is not None:
+        selected = set(category_roots)
+        while True:
+            children = {c.get('id') for c in categories if c.get('parentId') in selected}
+            if children <= selected:
+                break
+            selected.update(children)
+        offers[:] = [offer for offer in offers if offer.findtext('categoryId') in selected]
     return XML.tostring(root, encoding='utf-8')
