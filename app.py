@@ -543,8 +543,9 @@ def prom_combined_settings():
             categories = prom_combined_feed.category_rows(prom_combined_feed.unpack_snapshot(payload)) if payload else []
             if request.method == 'POST':
                 try:
-                    settings = prom_combined_feed.read_settings(
+                    pricing_settings = prom_combined_feed.read_settings(
                         request.form, {entry[0] for entry in categories}, len(sources))
+                    settings = (settings or {}) | pricing_settings
                 except ValueError as exc:
                     flash(str(exc), 'error')
                 else:
