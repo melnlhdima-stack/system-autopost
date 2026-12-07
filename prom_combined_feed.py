@@ -215,7 +215,10 @@ def read_feed(get_db, download, token, *, stream=False):
         def read_source(url):
             data = download(url)
             if settings.get('mixed_catalog'):
-                return prom_live_sources.normalize(data, urlsplit(url).hostname)
+                hostname = urlsplit(url).hostname
+                rule = settings.get('source_selection', {}).get(hostname, {})
+                return prom_live_sources.normalize(data, hostname, rule.get('purchase_price_range'),
+                                                   rule.get('category_roots'))
             return data
 
         with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
