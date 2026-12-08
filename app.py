@@ -1,3 +1,4 @@
+from itsdangerous import BadSignature, URLSafeSerializer
 from http.client import HTTPException
 from hashlib import sha256
 from PIL import Image
@@ -69,7 +70,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
+    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_combined_cover', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -546,6 +547,9 @@ def prom_combined_settings():
                     pricing_settings = prom_combined_feed.read_settings(
                         request.form, {entry[0] for entry in categories}, len(sources))
                     settings = (settings or {}) | pricing_settings
+                    if 'photo_frame' in request.form:
+                        frame, _ = prom_photo_frames.settings(request.form)
+                        settings['photo_frame'] = frame
                 except ValueError as exc:
                     flash(str(exc), 'error')
                 else:
@@ -567,7 +571,7 @@ def prom_combined_settings():
                               [entry for entry in categories if entry[0].startswith(prefix)]))
     return render_template('index.html', page='prom_combined_settings', combined_token=token,
                            combined_categories=categories, combined_settings=settings, source_groups=source_groups,
-                           csrf=session['csrf'])
+                           csrf=session['csrf'], photo_frames=prom_photo_frames.FRAMES)
 
 
 @app.get('/prom/combined/<token>.xml.gz')
@@ -590,8 +594,17 @@ def prom_combined_xml(token, archive=False):
                 max_bytes=(128 if large else 25) * 1024 * 1024,
                 user_agent='Mozilla/5.0', destination=destination)
 
+        serializer = URLSafeSerializer(app.secret_key, salt='prom-combined-cover-v1')
+        cover_path = url_for('prom_combined_cover', key='PHOTO_KEY', _external=True, _scheme='https')
+
+        def cover_url(source, frame):
+            if frame in prom_photo_frames.FRAMES and frame != 'off' and len(source) <= 2048:
+                if source.startswith('https://'):
+                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame]))
+            return source
+
         payload = prom_combined_feed.read_feed(
-            get_db, fetch, token, stream=True, download_to_file=fetch)
+            get_db, fetch, token, stream=True, download_to_file=fetch, cover_url=cover_url)
     except (psycopg2.Error, OSError, RuntimeError, ValueError, InvalidOperation, HTTPException, ParseError, DefusedXmlException) as exc:
         app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
@@ -606,6 +619,25 @@ def prom_combined_xml(token, archive=False):
         headers['Content-Encoding'] = 'gzip'
         payload = prom_combined_feed.gzip_chunks(payload)
     return Response(payload, mimetype='application/xml', headers=headers)
+
+
+@app.get('/prom/combined/photos/<key>.jpg')
+def prom_combined_cover(key):
+    if len(key) > 3000:
+        abort(404)
+    serializer = URLSafeSerializer(app.secret_key, salt='prom-combined-cover-v1')
+    try:
+        source, frame = serializer.loads(key)
+    except (BadSignature, ValueError, TypeError):
+        abort(404)
+    if frame not in prom_photo_frames.FRAMES or frame == 'off' or not source.startswith('https://'):
+        abort(404)
+    try:
+        data = download_feed(source, max_bytes=10 * 1024 * 1024, timeout=6, user_agent='Mozilla/5.0')
+        image = prom_photo_frames.render(data, frame, ())
+    except (OSError, ValueError, Image.DecompressionBombError, HTTPException):
+        return redirect(source, code=302)
+    return Response(image, mimetype='image/jpeg', headers={'Cache-Control': 'public, max-age=3600'})
 
 
 @app.get('/prom/feeds/<token>.xml')

@@ -22,6 +22,13 @@
     <form method="post" class="card">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <input type="hidden" name="token" value="{{ combined_token }}">
+        <label>Рамка головного фото
+            <select name="photo_frame">
+                {% for value, label in photo_frames.items() %}
+                <option value="{{ value }}" {% if combined_settings.get('photo_frame', 'off') == value %}selected{% endif %}>{{ label }}</option>
+                {% endfor %}
+            </select>
+        </label>
         <p>Познач категорії для XML. Порожнє поле категорії використовує правило постачальника. Якщо прибуток не задано, у XML передається ціна джерела. Вкажи 0 грн, щоб врахувати лише комісію.</p>
         {% for source, label, source_categories in source_groups %}
         <details open>
@@ -48,7 +55,7 @@
             </table>
         </details>
         {% endfor %}
-        <button type="submit">Зберегти категорії та ціни</button>
+        <button type="submit">Зберегти налаштування</button>
     </form>
     {% else %}
     <p>Відкрий XML, щоб завантажити категорії постачальників, і онови цю сторінку.</p>

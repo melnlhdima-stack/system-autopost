@@ -229,7 +229,7 @@ def unpack_snapshot(payload):
     return decompress(data) if data.startswith(b'\x1f\x8b') else data
 
 
-def read_feed(get_db, download, token, *, stream=False, download_to_file=None):
+def read_feed(get_db, download, token, *, stream=False, download_to_file=None, cover_url=None):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
         cur.execute("""SELECT sources, payload, refreshed_at > now() - interval '2 minutes', settings
                        FROM autopost_ai.prom_combined_feeds WHERE token=%s FOR UPDATE""", (token,))
@@ -240,8 +240,8 @@ def read_feed(get_db, download, token, *, stream=False, download_to_file=None):
         mixed = settings.get('mixed_catalog')
         if snapshot is not None and fresh:
             if mixed:
-                return apply_compressed_snapshot(bytes(snapshot), settings, stream=stream)
-            return apply_settings(unpack_snapshot(snapshot), settings, stream=stream)
+                return apply_compressed_snapshot(bytes(snapshot), settings, stream=stream, cover_url=cover_url)
+            return apply_settings(unpack_snapshot(snapshot), settings, stream=stream, cover_url=cover_url)
         if mixed:
             with ExitStack() as stack:
                 feeds = []
@@ -277,14 +277,14 @@ def read_feed(get_db, download, token, *, stream=False, download_to_file=None):
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
                        WHERE token=%s""", (compressed, token))
     if mixed:
-        return apply_compressed_snapshot(compressed, settings, stream=stream)
-    return apply_settings(payload, settings, stream=stream)
+        return apply_compressed_snapshot(compressed, settings, stream=stream, cover_url=cover_url)
+    return apply_settings(payload, settings, stream=stream, cover_url=cover_url)
 
 
-def apply_compressed_snapshot(payload, settings, *, stream):
+def apply_compressed_snapshot(payload, settings, *, stream, cover_url=None):
     def chunks():
         with GzipFile(fileobj=BytesIO(payload)) as source:
-            yield from iter_listing_xml(source, settings)
+            yield from iter_listing_xml(source, settings, cover_url=cover_url)
 
     return chunks() if stream else b''.join(chunks())
 
@@ -327,12 +327,12 @@ def read_settings(form, category_ids, supplier_count):
     }
 
 
-def apply_settings(payload, settings, *, stream=False):
-    chunks = iter_listing_xml(payload, settings)
+def apply_settings(payload, settings, *, stream=False, cover_url=None):
+    chunks = iter_listing_xml(payload, settings, cover_url=cover_url)
     return chunks if stream else b''.join(chunks)
 
 
-def iter_listing_xml(payload, settings):
+def iter_listing_xml(payload, settings, *, cover_url=None):
     selected = set(settings.get('categories', ()))
     filter_categories = 'categories' in settings
     if hasattr(payload, 'read'):
@@ -363,6 +363,7 @@ def iter_listing_xml(payload, settings):
     header, footer = XML.tostring(root, encoding='utf-8', xml_declaration=True).rsplit(b'<offers />', 1)
     yield header + b'<offers>'
     chunk = bytearray()
+    frame = settings.get('photo_frame', 'off')
     skipped_prices = 0
     for offer in offer_rows(payload):
         identifier = offer.findtext('categoryId')
@@ -394,6 +395,10 @@ def iter_listing_xml(payload, settings):
         enrich_offer(offer, (category.text or '') if category is not None else '',
                      (parent.text or '') if parent is not None else '',
                      seller_style=settings.get('content_style') == 'seller')
+        if cover_url and frame != 'off':
+            cover = offer.find('picture')
+            if cover is not None and cover.text:
+                cover.text = cover_url(cover.text.strip(), frame)
         chunk.extend(offer_xml(offer))
         if len(chunk) >= 256 * 1024:
             yield bytes(chunk)
