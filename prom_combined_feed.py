@@ -376,11 +376,16 @@ def iter_listing_xml(payload, settings):
             if cost is None or not cost.is_finite() or cost <= 0:
                 skipped_prices += 1
                 continue
-            rule = settings.get('suppliers', {}).get(source_number(identifier), {}) | settings.get('rules', {}).get(identifier, {})
-            if 'margin' in rule:
+            source = source_number(identifier)
+            pricing = settings.get('net_profit_tiers', {}).get(source, {})
+            rule = pricing | settings.get('suppliers', {}).get(source, {}) | settings.get('rules', {}).get(identifier, {})
+            tiers = [('0', rule['margin'])] if 'margin' in rule else rule.get('tiers')
+            if tiers:
                 config = {'commission': rule.get('commission', '0'),
-                          'rules': {'tier_mode': 'fixed_net', 'tiers': [('0', rule['margin'])]}}
-                price.text = str(adjusted_price({'purchase_price': cost, 'sale_price': cost}, config))
+                          'rules': {'tier_mode': 'fixed_net', 'tiers': tiers}}
+                purchase = Decimal(offer.attrib.pop('_purchase_price', str(cost))) if pricing else cost
+                price.text = str(adjusted_price({'purchase_price': purchase, 'sale_price': cost}, config))
+            offer.attrib.pop('_purchase_price', None)
         except InvalidOperation:
             skipped_prices += 1
             continue
