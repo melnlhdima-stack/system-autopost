@@ -394,7 +394,8 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
         parent = by_id.get(category.get('parentId')) if category is not None else None
         enrich_offer(offer, (category.text or '') if category is not None else '',
                      (parent.text or '') if parent is not None else '',
-                     seller_style=settings.get('content_style') == 'seller')
+                     seller_style=settings.get('content_style') == 'seller',
+                     alternate=settings.get('content_style') == 'alternate')
         if cover_url and frame != 'off':
             cover = offer.find('picture')
             if cover is not None and cover.text:
