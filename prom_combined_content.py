@@ -116,7 +116,7 @@ def detected_brand(offer, title, category):
     return source, pricing_brand({'brand': vendor or (max(title_matches, key=len) if title_matches else category_brand)})
 
 
-@lru_cache(maxsize=4096)
+@lru_cache(maxsize=128)
 def description_lines(description):
     lines = (pricing_label(line) for line in re.split(r'<br\s*/?>|</p>|\n', unescape(description), flags=re.I))
     cleaned = (re.sub(r'<[^>]+>', '', line).strip() for line in lines)

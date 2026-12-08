@@ -5,6 +5,7 @@ from PIL import Image
 import os
 import re
 import hmac
+import json
 import socket
 import secrets
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
@@ -23,6 +24,7 @@ import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
 import prom_combined_feed
+import prom_prepared_archive
 import prom_store_feed_copy
 import prom_csv_export
 import rozetka
@@ -33,7 +35,7 @@ import epicentr_views
 import prom_multi_views
 import prom_store_jobs
 from psycopg2.extras import RealDictCursor, Json, execute_values
-from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort
+from flask import Flask, request, render_template, jsonify, Response, redirect, url_for, session, flash, abort, send_file
 
 app = Flask(__name__)
 ADMIN_USERNAME = os.getenv('ADMIN_USERNAME', '')
@@ -603,8 +605,30 @@ def prom_combined_xml(token, archive=False):
                     return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame]))
             return source
 
-        payload = prom_combined_feed.read_feed(
-            get_db, fetch, token, stream=True, download_to_file=fetch, cover_url=cover_url)
+        def read_xml():
+            return prom_combined_feed.read_feed(
+                get_db, fetch, token, stream=True, download_to_file=fetch, cover_url=cover_url)
+
+        if archive:
+            with closing(get_db()) as conn, conn.cursor() as cur:
+                cur.execute("SELECT settings FROM autopost_ai.prom_combined_feeds WHERE token=%s", (token,))
+                row = cur.fetchone()
+            if row is None:
+                abort(404)
+            if row[0].get('prepared_archive'):
+                revision = sha256(json.dumps(row[0], sort_keys=True).encode()).hexdigest()[:24]
+
+                def archive_chunks():
+                    yield from prom_combined_feed.gzip_chunks(read_xml(), level=1)
+
+                path = prom_prepared_archive.get(
+                    f'{token}-{revision}', archive_chunks,
+                    lambda exc: app.logger.warning('Prom archive refresh failed: %s', type(exc).__name__))
+                if path is None:
+                    return Response('Фід готується.', status=503, headers={'Retry-After': '60'})
+                return send_file(path, mimetype='application/gzip', as_attachment=True,
+                                 download_name='prom-feed.xml.gz', max_age=0)
+        payload = read_xml()
     except (psycopg2.Error, OSError, RuntimeError, ValueError, InvalidOperation, HTTPException, ParseError, DefusedXmlException) as exc:
         app.logger.warning('Prom combined feed unavailable: %s', type(exc).__name__)
         return Response('Не вдалося оновити фід.', status=503, headers={'Retry-After': '300'})
