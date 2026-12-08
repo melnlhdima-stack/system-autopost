@@ -332,6 +332,27 @@ def apply_settings(payload, settings, *, stream=False, cover_url=None):
     return chunks if stream else b''.join(chunks)
 
 
+SUMMER = re.compile(r'\b(?:літо|літн\w*|л[её]то|летн\w*|summer)\b', re.IGNORECASE)
+COOL_SEASON = re.compile(
+    r'\b(?:весн\w*|веснян\w*|осін\w*|осен\w*|зим\w*|дем[іи]ж?сезон\w*|'
+    r'winter|autumn|spring|demi[ -]?season)\b', re.IGNORECASE)
+SEASON_FIELD = re.compile(r'сезон|season', re.IGNORECASE)
+
+
+def is_cool_season(offer, categories):
+    labels = [offer.findtext('name_ua') or '', offer.findtext('name') or '']
+    identifier = offer.findtext('categoryId')
+    seen = set()
+    while identifier in categories and identifier not in seen:
+        seen.add(identifier)
+        category = categories[identifier]
+        labels.append(category.text or '')
+        identifier = category.get('parentId')
+    labels.extend(p.text or '' for p in offer.findall('param') if SEASON_FIELD.search(p.get('name', '')))
+    evidence = ' '.join(labels)
+    return bool(COOL_SEASON.search(evidence) and not SUMMER.search(evidence))
+
+
 def iter_listing_xml(payload, settings, *, cover_url=None):
     selected = set(settings.get('categories', ()))
     filter_categories = 'categories' in settings
@@ -365,11 +386,18 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
     chunk = bytearray()
     frame = settings.get('photo_frame', 'off')
     skipped_prices = 0
+    season_filter = settings.get('cool_seasons_only')
+    limit = settings.get('offer_limit')
+    exported = 0
     for offer in offer_rows(payload):
+        if limit is not None and exported >= limit:
+            break
         identifier = offer.findtext('categoryId')
         if settings.get('mixed_catalog') and offer.get('available') != 'true':
             continue
         if filter_categories and identifier not in selected:
+            continue
+        if season_filter and (offer.get('available') != 'true' or not is_cool_season(offer, by_id)):
             continue
         price = offer.find('price')
         try:
@@ -401,6 +429,7 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
             if cover is not None and cover.text:
                 cover.text = cover_url(cover.text.strip(), frame)
         chunk.extend(offer_xml(offer))
+        exported += 1
         if len(chunk) >= 256 * 1024:
             yield bytes(chunk)
             chunk.clear()
