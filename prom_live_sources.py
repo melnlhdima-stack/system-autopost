@@ -49,6 +49,7 @@ def from_ybox(data, limits=None):
                 continue
             price = (cost * (100 + rate) / 100).quantize(Decimal('.01'), rounding=ROUND_HALF_UP)
             offer = XML.SubElement(offers, 'offer', id=str(row[20] or row[19]), available='true')
+            offer.set('_purchase_price', str(cost))
             if row[23]:
                 offer.set('group_id', str(row[23]))
             for tag, field in (
