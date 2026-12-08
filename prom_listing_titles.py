@@ -30,19 +30,19 @@ def matching_suffix(room, candidates):
     return None
 
 
-def exact_title(base, facts=(), *, ua=True, has_photo=True, preserve=0):
+def exact_title(base, facts=(), *, ua=True, has_photo=True, preserve=0, alternate=False):
     facts = tuple(facts)
-    return _exact_title(base, facts, ua, has_photo, preserve)
+    return _exact_title(base, facts, ua, has_photo, preserve, alternate)
 
 
 @lru_cache(maxsize=8192)
-def _exact_title(base, facts, ua, has_photo, preserve):
+def _exact_title(base, facts, ua, has_photo, preserve, alternate):
     base = ' '.join(str(base or '').split()).strip(' ,–—')
     if base and len(base) == TITLE_LENGTH:
         return base
     facts = tuple(dict.fromkeys(' '.join(value.split()) for value in facts if value and value.strip()))
     guidance = tuple(value for value in BUYER_GUIDANCE[ua] if has_photo or 'фото' not in value)
-    options = facts + guidance
+    options = facts + (guidance[::-1] if alternate else guidance)
     words = base.split()
     while words:
         text = ' '.join(words).rstrip(' ,–—')

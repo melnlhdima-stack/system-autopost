@@ -84,12 +84,13 @@ def sections_html(sections):
 
 
 GUIDANCE_HTML = tuple(map(sections_html, GUIDANCE))
+ALTERNATE_GUIDANCE_HTML = tuple(sections_html((*sections[2:], *sections[:2])) for sections in GUIDANCE)
 GUIDANCE_LENGTH = tuple(sum(len(heading) + sum(len(label) + len(text) + 3 for label, text in items)
                             for heading, items in sections) for sections in GUIDANCE)
 MARKUP = re.compile(r'<[^>]*>')
 
 
-def expanded_description(description, supplier_lines, *, ua, supplier_first=False):
+def expanded_description(description, supplier_lines, *, ua, supplier_first=False, alternate=False):
     language = 0 if ua else 1
     line_budget = 10000 - len(MARKUP.sub('', description)) - GUIDANCE_LENGTH[language] - 80
     lines = []
@@ -111,4 +112,4 @@ def expanded_description(description, supplier_lines, *, ua, supplier_first=Fals
             description = title + separator + supplier_details + details
         else:
             description += supplier_details
-    return description + GUIDANCE_HTML[language]
+    return description + (ALTERNATE_GUIDANCE_HTML if alternate else GUIDANCE_HTML)[language]

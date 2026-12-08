@@ -163,7 +163,19 @@ SEARCH_INTENTS = {
 }
 
 
-def search_phrases(search_title, product_type, brand, alias, fields, ua, *, grouped=False, has_photo=True):
+ALTERNATE_INTENTS = {
+    True: ('{} для замовлення', 'фото моделі {}', 'характеристики моделі {}',
+           'модель {} ціна', '{} параметри та опис', 'порівняти {}', 'підбір {}',
+           '{} в інтернет-магазині', 'вартість моделі {}', 'опис та фото {}',
+           'замовити модель {}', 'знайти модель {}', 'дивитися {}', 'ціна на {}'),
+    False: ('{} для заказа', 'фото модели {}', 'характеристики модели {}',
+            'модель {} цена', '{} параметры и описание', 'сравнить {}', 'подбор {}',
+            '{} в интернет-магазине', 'стоимость модели {}', 'описание и фото {}',
+            'заказать модель {}', 'найти модель {}', 'посмотреть {}', 'цена на {}'),
+}
+
+
+def search_phrases(search_title, product_type, brand, alias, fields, ua, *, grouped=False, has_photo=True, alternate=False):
     queries = {}
 
     def add(*words):
@@ -197,7 +209,8 @@ def search_phrases(search_title, product_type, brand, alias, fields, ua, *, grou
             add(phrase, first[1], first[0], second[1], second[0])
     # Fall back to precisely identified name/model or brand rather than unrelated attributes.
     bases = tuple(dict.fromkeys((*core, search_title, *(brands if not product_type else ()))))
-    for template in SEARCH_INTENTS[ua]:
+    templates = ALTERNATE_INTENTS[ua] + SEARCH_INTENTS[ua] if alternate else SEARCH_INTENTS[ua]
+    for template in templates:
         if not has_photo and 'фото' in template:
             continue
         for base in bases:
@@ -210,7 +223,7 @@ def search_phrases(search_title, product_type, brand, alias, fields, ua, *, grou
     return ', '.join(tuple(queries)[:35])
 
 
-def enrich_offer(offer, category, category_parent, *, seller_style=False):
+def enrich_offer(offer, category, category_parent, *, seller_style=False, alternate=False):
     raw = pricing_label(offer.findtext('name_ua') or offer.findtext('name'))
     source, brand = detected_brand(offer, raw, category)
     alias = ALIASES.get(brand.casefold(), '')
@@ -258,6 +271,10 @@ def enrich_offer(offer, category, category_parent, *, seller_style=False):
                   and (names[0] != 'Розмір' or not offer.get('group_id'))
                   and value.casefold() not in title.casefold()]
         title = ukrainian_brand_title(title, brand, alias)
+        if alternate and category:
+            label = localized(category, ua)
+            if label.casefold() not in title.casefold():
+                title = f'{title} — {label}'
         if seller_style:
             if brand:
                 brand_label = ukrainian_brand_title(brand, brand, alias)
@@ -280,9 +297,10 @@ def enrich_offer(offer, category, category_parent, *, seller_style=False):
         if seller_style:
             fact_phrases.reverse()
         title = exact_title(title, fact_phrases, ua=ua, has_photo=offer.find('picture') is not None,
-                            preserve=brand_end(title, alias))
+                            preserve=brand_end(title, alias), alternate=alternate)
         keywords = search_phrases(search_title, product_type, brand, alias, fields, ua,
-                                  grouped=bool(offer.get('group_id')), has_photo=offer.find('picture') is not None)
+                                  grouped=bool(offer.get('group_id')), has_photo=offer.find('picture') is not None,
+                                  alternate=alternate)
         details = []
         if brand:
             details.append(('Бренд', f'{brand} ({alias})' if alias and alias.casefold() != brand.casefold() else brand))
@@ -298,6 +316,10 @@ def enrich_offer(offer, category, category_parent, *, seller_style=False):
             if brand:
                 description += f' {escape(brand)}' + (f' ({escape(alias)})' if alias else '') + '.'
             description += '</p>'
+        if alternate:
+            heading = 'Що варто знати про товар' if ua else 'Что стоит знать о товаре'
+            description += f'<h3>{heading}</h3>'
+            details.reverse()
         if details:
             heading = ('Параметри моделі' if ua else 'Параметры модели') if seller_style else 'Характеристики'
             description += f'<p><strong>{heading}</strong></p><ul>'
@@ -310,7 +332,7 @@ def enrich_offer(offer, category, category_parent, *, seller_style=False):
                       if ua else 'Сверьте доступный размер с замерами в описании или уточните их перед заказом.')
             description += f'<h3>{heading}</h3><p>{escape(sizes)}. {advice}</p>'
         description = expanded_description(description, (localized(line, ua) for line in lines),
-                                           ua=ua, supplier_first=seller_style)
+                                           ua=ua, supplier_first=seller_style, alternate=alternate)
         suffix = '_ua' if ua else ''
         set_field(offer, 'name' + suffix, title)
         set_field(offer, 'keywords' + suffix, keywords)
