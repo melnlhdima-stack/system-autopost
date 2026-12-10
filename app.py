@@ -298,15 +298,18 @@ def rozetka_feed(token):
             if not feed:
                 abort(404)
             cur.execute("""SELECT p.id,p.title,p.description,p.brand,p.sku,p.sale_price,p.purchase_price,p.category,p.images,p.attributes,
-                    c.id AS category_key,c.rozetka_id,c.name AS category_name,stock.quantity AS stock
+                    c.id AS category_key,c.rozetka_id,c.name AS category_name,stock.quantity AS stock,p.external_id
                 FROM public.products p
                 JOIN autopost_ai.rozetka_categories c
                     ON c.supplier_id=p.supplier_id AND c.source_category=p.category
                 JOIN autopost_ai.rozetka_stock stock
                     ON stock.supplier_id=p.supplier_id AND stock.external_id=p.external_id
                 WHERE p.supplier_id=%s AND p.currency='UAH' AND p.sale_price>0
-                    AND p.external_id NOT LIKE 'ai-%%' ORDER BY p.id""", (feed['supplier_id'],))
-            rows = marketplace_pricing.apply(cur, 'rozetka', feed['supplier_id'], cur.fetchall())
+                    AND (p.external_id NOT LIKE 'ai-%%' OR p.external_id LIKE 'ai-tg-rz-%%')
+                    ORDER BY p.id""", (feed['supplier_id'],))
+            rows = cur.fetchall()
+            marketplace_pricing.apply(cur, 'rozetka', feed['supplier_id'],
+                                      [row for row in rows if not row['external_id'].startswith('ai-')])
             payload = rozetka.build_feed(rows)
     except (psycopg2.Error, RuntimeError, ValueError) as exc:
         app.logger.warning('ROZETKA feed failed: %s', type(exc).__name__)
@@ -1060,7 +1063,7 @@ def ai_save():
     return save_ai_product(request.form, request.files.getlist('photos'))
 
 
-def save_ai_product(form, files):
+def save_ai_product(form, files, *, telegram_target=None):
     draft_id = form.get('draft_id', '')
     olx_batch = form.get('olx_batch') == 'yes'
     prom_quick = form.get('prom') == 'yes'
@@ -1098,7 +1101,14 @@ def save_ai_product(form, files):
             if not 1 <= len(store_ids) <= 10:
                 raise ValueError('Оберіть від одного до десяти магазинів Prom.ua.')
             linked_photos = prom_store_jobs.parse_photo_urls(form.get('photo_urls', ''))
-        if (prom_quick or olx_batch) and not (files or linked_photos):
+        if telegram_target:
+            marketplace, mapped_category = telegram_target
+            linked_photos = olx_screenshots.photo_urls(form.get('photo_urls', ''))
+            if marketplace == 'prom':
+                store_ids = [operations.positive_id(os.getenv('TELEGRAM_PROM_STORE_ID', ''))]
+            else:
+                supplier_id = operations.positive_id(os.getenv('TELEGRAM_ROZETKA_SUPPLIER_ID', ''))
+        if (prom_quick or olx_batch or telegram_target) and not (files or linked_photos):
             raise ValueError('Додайте чисті фото товару або HTTPS-посилання на них.')
         if len(files) + len(linked_photos) > ai_import.PHOTO_LIMIT:
             raise ValueError('Можна додати до шести фотографій.')
@@ -1108,7 +1118,7 @@ def save_ai_product(form, files):
         return jsonify(error=str(error)), 400
 
     paths, urls = [], list(linked_photos)
-    external_id = 'ai-' + draft_id
+    external_id = ('ai-tg-rz-' if telegram_target and marketplace == 'rozetka' else 'ai-') + draft_id
     committing = False
     error_message = 'Не вдалося зберегти чернетку. Спробуйте ще раз.'
     error_status = 503
@@ -1120,6 +1130,9 @@ def save_ai_product(form, files):
                 cur.execute('SELECT id FROM public.products WHERE external_id = %s LIMIT 1', (external_id,))
                 existing = cur.fetchone()
                 if existing:
+                    if telegram_target:
+                        cur.execute('SELECT sale_price FROM public.products WHERE id=%s', (existing[0],))
+                        return jsonify(product_id=existing[0], price=str(cur.fetchone()[0]))
                     if olx_batch:
                         return jsonify(olx_screenshots.existing(cur, existing[0], publication))
                     return jsonify(url=url_for(destination, product_id=existing[0]))
@@ -1127,7 +1140,7 @@ def save_ai_product(form, files):
                     cur.execute('SELECT id FROM public.suppliers WHERE id = %s FOR KEY SHARE', (supplier_id,))
                     if cur.fetchone() is None:
                         return jsonify(error='Постачальника вже немає. Виберіть іншого або залиште поле порожнім.'), 400
-                if prom_quick:
+                if store_ids:
                     cur.execute('SELECT id FROM autopost_ai.stores WHERE id=ANY(%s) AND is_active FOR SHARE',
                                 (store_ids,))
                     if len(cur.fetchall()) != len(store_ids):
@@ -1139,6 +1152,18 @@ def save_ai_product(form, files):
                             form.get('pricing_group'),
                         ))
                     values = validate_product(fields, False)
+                if telegram_target and marketplace == 'rozetka':
+                    cur.execute('''SELECT id,source_category,rozetka_id,name FROM autopost_ai.rozetka_categories
+                        WHERE supplier_id=%s AND rozetka_id=%s ORDER BY id LIMIT 1''', (supplier_id, int(mapped_category)))
+                    category = cur.fetchone()
+                    if not category:
+                        return jsonify(error='Для фіду ROZETKA зіставте категорію в AutoPost.'), 400
+                    fields['category'] = category[1]
+                    values = validate_product(fields, False)
+                    if not fields['brand'] or not fields['description'].strip() or not attributes:
+                        return jsonify(error='Для ROZETKA потрібні бренд, опис і характеристики, наприклад розмір.'), 400
+                    if not fields['quantity'] or int(fields['quantity']) < 1:
+                        return jsonify(error='Для ROZETKA вкажіть «Кількість» більше нуля.'), 400
                 for photo in photos:
                     path = f'{draft_id}/{secrets.token_hex(16)}.jpg'
                     paths.append(path)
@@ -1150,8 +1175,16 @@ def save_ai_product(form, files):
                     (supplier_id, external_id, *values[:-1], Json(urls), Json(attributes)),
                 )
                 product_id = cur.fetchone()[0]
-                if prom_quick:
+                if store_ids:
                     prom_store_jobs.create_drafts(cur, product_id, store_ids)
+                if telegram_target and marketplace == 'prom':
+                    cur.execute('''UPDATE autopost_ai.prom_listings SET state='preparing',price=%s,
+                        manual_price=true,portal_category_id=%s,card=%s WHERE product_id=%s AND store_id=%s''',
+                        (fields['sale_price'], mapped_category, Json({'telegram_auto_queue': True}),
+                         product_id, store_ids[0]))
+                if telegram_target and marketplace == 'rozetka':
+                    cur.execute('''INSERT INTO autopost_ai.rozetka_stock (supplier_id,external_id,quantity)
+                        VALUES (%s,%s,%s)''', (supplier_id, external_id, int(fields['quantity'])))
                 if olx_batch:
                     publication_id = olx_screenshots.enqueue(conn, product_id, publication)
             committing = True
@@ -1170,6 +1203,8 @@ def save_ai_product(form, files):
         if olx_batch and not committing and isinstance(error, ValueError):
             error_message, error_status = str(error), 400
         return jsonify(error=error_message), error_status
+    if telegram_target:
+        return jsonify(product_id=product_id, price=fields['sale_price'])
     if olx_batch:
         return jsonify(publication_id=publication_id, url=url_for('operations.workspace', section='queue'))
     flash('Товар зі скриншотів збережено.', 'ok')
