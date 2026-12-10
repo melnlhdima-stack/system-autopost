@@ -155,6 +155,11 @@ ATTRIBUTE_NAMES = {
     'сезон': ('season',),
     'матеріал': ('material', 'материал'),
     'модель': ('model',),
+    'стан': ('condition',), 'стать': ('gender', 'для кого'),
+    'крій': ('fit', 'фасон'), 'застібка': ('closure', 'тип застібки'),
+    'візерунок': ('pattern', 'принт'), 'країна виробництва': ('country', 'країна-виробник'),
+    'підкладка': ('lining',), 'утеплювач': ('insulation', 'наповнювач'),
+    'вид одягу': ('clothing_type', 'тип одягу'),
 }
 
 
@@ -163,7 +168,11 @@ def matching_catalog_option(definition, facts):
     if not isinstance(options, list):
         return None
     label = str(definition.get('label') or definition.get('name') or '').strip().casefold()
-    names = (definition['code'].casefold(), label, *ATTRIBUTE_NAMES.get(label, ()))
+    code_name = definition['code'].casefold()
+    names = {code_name, label}
+    for canonical, aliases in ATTRIBUTE_NAMES.items():
+        if label in (canonical, *aliases) or code_name in aliases:
+            names.update((canonical, *aliases))
     candidates = {facts[name] for name in names if isinstance(facts.get(name), str) and facts[name]}
     matches = set()
     for option in options:

@@ -59,3 +59,12 @@ Keep `/publish` for testing. Auto-publishing switches are
   Direct creation of product cards for moderation requires a verified ROZETKA
   product API contract. The Telegram route reports the price and does not add
   the product to the XML feed.
+
+## OLX locations and clothing parameters
+
+Both OLX groups default to Kyiv. Configure `TELEGRAM_OLX_KYIV_CITY_ID`
+and `TELEGRAM_OLX_KHARKIV_CITY_ID` using verified OLX IDs.
+Use `Місто: Харків` in the caption for a listing based in Kharkiv.
+Optionally configure `TELEGRAM_OLX_KYIV_DISTRICT_ID` and
+`TELEGRAM_OLX_KHARKIV_DISTRICT_ID` for the seller's actual districts.
+A caption may specify `Район: <OLX district ID>` for the selected city.

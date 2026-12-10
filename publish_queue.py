@@ -48,6 +48,9 @@ SHIPPING_INTRO = (
 DESCRIPTION_ATTRIBUTES = {
     'brand': 'Бренд', 'model': 'Модель', 'color': 'Колір', 'sizes': 'Розміри', 'season': 'Сезон',
     'material': 'Матеріал', 'characteristics': 'Характеристики',
+    'condition': 'Стан', 'gender': 'Стать', 'fit': 'Крій', 'closure': 'Застібка',
+    'pattern': 'Візерунок', 'country': 'Країна виробництва', 'lining': 'Підкладка',
+    'insulation': 'Утеплювач', 'clothing_type': 'Вид одягу',
 }
 
 
