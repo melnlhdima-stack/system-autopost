@@ -425,9 +425,12 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
                      seller_style=settings.get('content_style') == 'seller',
                      alternate=settings.get('content_style') == 'alternate')
         if cover_url and frame != 'off':
-            cover = offer.find('picture')
-            if cover is not None and cover.text:
-                cover.text = cover_url(cover.text.strip(), frame)
+            pictures = offer.findall('picture')
+            if settings.get('frame_all_photos') is not True:
+                pictures = pictures[:1]
+            for picture in pictures:
+                if picture.text and picture.text.strip():
+                    picture.text = cover_url(picture.text.strip(), frame)
         chunk.extend(offer_xml(offer))
         exported += 1
         if len(chunk) >= 256 * 1024:
