@@ -8,11 +8,18 @@ from PIL import Image, ImageDraw, ImageFont, ImageOps
 
 RENDER_REVISION = 2
 
-FRAMES = {
-    'off': 'Без рамки',
-    'purple': 'Фіолетова',
-    'blue': 'Синьо-жовта',
+# Label, outline, accent line, and text on the outline-colored badge.
+PALETTES = {
+    'blue': ('Синьо-жовта', '#1739AC', '#F9D52E', '#FFFFFF'),
+    'purple': ('Фіолетова', '#6926DA', '#5420A7', '#FFFFFF'),
+    'royal_blue': ('Синя', '#1555C0', '#4387F4', '#FFFFFF'),
+    'yellow': ('Жовта', '#F4BC16', '#E69B05', '#211700'),
+    'emerald': ('Смарагдова', '#087A56', '#20AF80', '#FFFFFF'),
+    'coral': ('Коралова', '#AC352F', '#F66F61', '#FFFFFF'),
+    'graphite': ('Графітова', '#303745', '#6B778A', '#FFFFFF'),
+    'terracotta': ('Теракотова', '#9C4931', '#D77A55', '#FFFFFF'),
 }
+FRAMES = {'off': 'Без рамки', **{key: palette[0] for key, palette in PALETTES.items()}}
 BADGES = {
     'dispatch': 'Швидка відправка',
     'payment': 'Оплата при отриманні',
@@ -54,7 +61,7 @@ def render(source, frame, badges):
     left = 600 - photo.width // 2 - (95 if badges else 0)
     canvas.paste(photo, (left, 600 - photo.height // 2), photo)
     draw = ImageDraw.Draw(canvas)
-    primary, accent = ('#6926DA', '#5420A7') if frame == 'purple' else ('#1739AC', '#F9D52E')
+    _, primary, accent, badge_text = PALETTES[frame]
     draw.rounded_rectangle((6, 6, 1193, 1193), radius=28, outline=primary, width=13)
     draw.line((34, 26, 1165, 26), fill=accent, width=5)
     if badges:
@@ -67,7 +74,7 @@ def render(source, frame, badges):
         }[key]
         top = 910 - (len(badges) - index - 1) * 100
         draw.rounded_rectangle((970, top, 1168, top + 88), radius=15, fill=primary)
-        draw.multiline_text((1069, top + 42), lines, font=font, fill='white', anchor='mm', align='center')
+        draw.multiline_text((1069, top + 42), lines, font=font, fill=badge_text, anchor='mm', align='center')
     result = BytesIO()
     canvas.save(result, 'JPEG', quality=90, optimize=True)
     return result.getvalue()
