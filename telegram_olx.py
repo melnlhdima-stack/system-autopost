@@ -251,7 +251,7 @@ def register(app, get_db, analyze, save):
                             form = {
                                 **draft, **{key: fields[key] for key in ('title', 'description', 'brand', 'sku', 'quantity', 'photo_urls') if fields.get(key)},
                                 'confirm': 'yes', 'draft_id': identity[:32], 'available': 'yes',
-                                'purchase_price': price, 'sale_price': str(total),
+                                'purchase_price': price, 'sale_price': f'{total:.2f}',
                                 'sizes': fields.get('size') or draft.get('sizes', ''),
                             }
                             if fields.get('condition'):
