@@ -31,3 +31,28 @@ markup. Confirm current stock with `Наявність: так`. Extra photos ca
 on individual `Фото:` lines using public HTTPS links. When identifying a product
 from a screenshot, add `Скриншот: так` and supply at least one clean photo link.
 The bot returns a status command for the queued job.
+
+## Three private groups
+
+Add the same bot to three private groups and configure the numeric group IDs
+as `TELEGRAM_OLX_CHAT_ID`, `TELEGRAM_PROM_CHAT_ID` and
+`TELEGRAM_ROZETKA_CHAT_ID`. Use distinct IDs. In BotFather turn off group
+privacy for this dedicated bot so it receives the owner's product posts.
+Only the configured Telegram owner can send submissions.
+
+Each group post must include `Націнка: 250 грн` and either
+`Закупівля: 800 грн` or an unambiguous supplier screenshot with
+`Скриншот: так`. The item markup replaces configured pricing for that post.
+A markup of zero is allowed. Keep `Наявність: так` in the caption.
+For test posts put `/publish` on the first line. Enable automatic submission
+independently with `TELEGRAM_OLX_AUTO_PUBLISH`,
+`TELEGRAM_PROM_AUTO_PUBLISH` and `TELEGRAM_ROZETKA_AUTO_PUBLISH` set to `1`.
+
+- Prom uses `TELEGRAM_PROM_STORE_ID` and a Prom category ID from the post or
+  `TELEGRAM_PROM_CATEGORY_ID`. AutoPost prepares the card and queues it at the
+  fixed Telegram price. Enable the existing Prom scheduler for the store.
+- ROZETKA uses `TELEGRAM_ROZETKA_SUPPLIER_ID` for an active, dedicated feed and
+  a mapped category ID from the post or `TELEGRAM_ROZETKA_CATEGORY_ID`. Add that
+  XML feed to the ROZETKA seller account. The post needs a description,
+  brand, a characteristic such as size, and a positive `Кількість` value.
+  AutoPost updates the feed. ROZETKA controls import timing and moderation.

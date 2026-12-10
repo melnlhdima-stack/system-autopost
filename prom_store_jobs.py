@@ -116,14 +116,20 @@ async def prepare_cards(get_db, rows, client, rules):
                       (lower(card->>'seo_title')=lower(%s) OR card->>'description_html'=%s) LIMIT 1""",
                     (row['product_id'], row['id'], card['seo_title'], card['description_html']))
                 same = cur.fetchone() is not None
-                try:
-                    price = price_for(row['purchase_price'], rules, row['store_id'], row['supplier_id'])
-                except ValueError:
-                    price = None
+                auto_queue = row['manual_price'] and (row['card'] or {}).get('telegram_auto_queue') is True
+                if auto_queue:
+                    card['photos'] = list(row['images'])
+                    price = row['price']
+                else:
+                    try:
+                        price = price_for(row['purchase_price'], rules, row['store_id'], row['supplier_id'])
+                    except ValueError:
+                        price = None
                 warning = 'Відредагуйте назву або опис: є збіг з іншим магазином.' if same else None
-                cur.execute("""UPDATE autopost_ai.prom_listings SET card=%s,price=%s,state='draft',
-                    state_changed_at=now(),last_error=%s WHERE id=%s AND state='preparing'""",
-                    (Json(card), price, warning, row['id']))
+                next_state = 'queued' if auto_queue and price and not same else 'draft'
+                cur.execute("""UPDATE autopost_ai.prom_listings SET card=%s,price=%s,state=%s,
+                    state_changed_at=now(),next_check_at=now(),last_error=%s WHERE id=%s AND state='preparing'""",
+                    (Json(card), price, next_state, warning, row['id']))
         except Exception as exc:
             state(get_db, row['id'], 'review', 'Підготовка тексту: ' + api.error_label(exc))
 
