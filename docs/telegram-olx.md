@@ -32,27 +32,30 @@ on individual `Фото:` lines using public HTTPS links. When identifying a pro
 from a screenshot, add `Скриншот: так` and supply at least one clean photo link.
 The bot returns a status command for the queued job.
 
-## Three private groups
+## Four private groups
 
-Add the same bot to three private groups and configure the numeric group IDs
-as `TELEGRAM_OLX_CHAT_ID`, `TELEGRAM_PROM_CHAT_ID` and
-`TELEGRAM_ROZETKA_CHAT_ID`. Use distinct IDs. In BotFather turn off group
-privacy for this dedicated bot so it receives the owner's product posts.
-Only the configured Telegram owner can send submissions.
+Add the dedicated bot to four private groups. Configure distinct numeric IDs:
+`TELEGRAM_OLX_CHAT_ID`, `TELEGRAM_OLX2_CHAT_ID`, `TELEGRAM_PROM_CHAT_ID`,
+`TELEGRAM_ROZETKA_CHAT_ID`. For this dedicated bot, configure group privacy
+so it receives product posts from the authorized owner.
 
-Each group post must include `Націнка: 250 грн` and either
-`Закупівля: 800 грн` or an unambiguous supplier screenshot with
-`Скриншот: так`. The item markup replaces configured pricing for that post.
-A markup of zero is allowed. Keep `Наявність: так` in the caption.
-For test posts put `/publish` on the first line. Enable automatic submission
-independently with `TELEGRAM_OLX_AUTO_PUBLISH`,
-`TELEGRAM_PROM_AUTO_PUBLISH` and `TELEGRAM_ROZETKA_AUTO_PUBLISH` set to `1`.
+Each group post uses `Націнка: 400 грн`, `Закупівля: 800 грн` and
+`Наявність: так`. An unambiguous supplier screenshot can provide the cost.
+Stock is always one. Sizes are independent of stock and remain product facts.
+Keep `/publish` for testing. Auto-publishing switches are
+`TELEGRAM_OLX_AUTO_PUBLISH`, `TELEGRAM_OLX2_AUTO_PUBLISH` and
+`TELEGRAM_PROM_AUTO_PUBLISH`.
 
-- Prom uses `TELEGRAM_PROM_STORE_ID` and a Prom category ID from the post or
-  `TELEGRAM_PROM_CATEGORY_ID`. AutoPost prepares the card and queues it at the
-  fixed Telegram price. Enable the existing Prom scheduler for the store.
-- ROZETKA uses `TELEGRAM_ROZETKA_SUPPLIER_ID` for an active, dedicated feed and
-  a mapped category ID from the post or `TELEGRAM_ROZETKA_CATEGORY_ID`. Add that
-  XML feed to the ROZETKA seller account. The post needs a description,
-  brand, a characteristic such as size, and a positive `Кількість` value.
-  AutoPost updates the feed. ROZETKA controls import timing and moderation.
+- OLX and OLX2 add the stated markup directly to cost. The second group uses
+  `TELEGRAM_OLX2_ACCOUNT_ID` and `TELEGRAM_OLX2_CATEGORY_ID`, plus optional
+  `TELEGRAM_OLX2_CITY_ID`, `TELEGRAM_OLX2_CONTACT_NAME` and
+  `TELEGRAM_OLX2_PHONE`. Its account must differ from the first.
+- Prom requires exactly 11 active stores with configured API tokens. The
+  scheduler prepares a card for each store and submits through the existing
+  Prom API import endpoint. Set `TELEGRAM_PROM_CATEGORY_ID` or provide a
+  category ID in the post. The price is (cost + desired net profit) / 0.81,
+  rounded up to kopecks.
+- ROZETKA prices use (cost + desired net profit) / 0.79, rounded up to kopecks.
+  Direct creation of product cards for moderation requires a verified ROZETKA
+  product API contract. The Telegram route reports the price and does not add
+  the product to the XML feed.

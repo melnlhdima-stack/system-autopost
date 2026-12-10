@@ -43,8 +43,7 @@ def photo(url):
         return False
 
 SHIPPING_INTRO = (
-    'Відправка накладним платежем без передоплати\n'
-    'Відправка в день замовлення'
+    'Відправка новою поштою без передоплати, відправка в день замовлення'
 )
 DESCRIPTION_ATTRIBUTES = {
     'brand': 'Бренд', 'model': 'Модель', 'color': 'Колір', 'sizes': 'Розміри', 'season': 'Сезон',
@@ -74,12 +73,12 @@ def catalog_facts(row):
     return facts
 
 
-def listing_title(raw):
+def listing_title(raw, limit=150):
     title = (raw or '').strip()
-    if len(title) <= 150:
+    if len(title) <= limit:
         return title
-    prefix = title[:150]
-    if not title[150].isspace() and not prefix[-1].isspace() and ' ' in prefix:
+    prefix = title[:limit]
+    if not title[limit].isspace() and not prefix[-1].isspace() and ' ' in prefix:
         prefix = prefix.rsplit(' ', 1)[0]
     return prefix.rstrip()
 

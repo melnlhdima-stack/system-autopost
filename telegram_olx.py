@@ -1,6 +1,6 @@
 """Private Telegram intake for the existing OLX publication queue."""
 from contextlib import closing
-from decimal import Decimal
+from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
 from io import BytesIO
 import os
@@ -74,6 +74,15 @@ def price_fields(fields):
     return str(publish_queue.amount(uah_amount(retail or cost))), bool(cost)
 
 
+def net_sale_price(market, cost, markup):
+    commission = {'prom': Decimal('0.19'), 'rozetka': Decimal('0.21')}[market]
+    return publish_queue.amount(
+        ((Decimal(cost) + Decimal(markup)) / (1 - commission)).quantize(
+            Decimal('0.01'), rounding=ROUND_CEILING
+        )
+    )
+
+
 def telegram_json(client, token, method, **payload):
     response = client.post(f'{API}/bot{token}/{method}', json=payload)
     response.raise_for_status()
@@ -108,11 +117,11 @@ def response_data(result):
     return data
 
 
-def listing_form(fields, draft, identity):
+def listing_form(fields, draft, identity, target):
     price, wholesale = price_fields(fields)
     if fields.get('available', '').casefold() not in ('так', 'yes', 'в наявності'):
         raise ValueError('Підтвердьте залишок рядком «Наявність: так».')
-    title = fields.get('title') or draft.get('title', '')
+    title = publish_queue.listing_title(draft.get('title') or fields.get('title', ''), limit=140)
     size = fields.get('size') or draft.get('sizes', '')
     condition = fields.get('condition') or draft.get('condition', '')
     if not all((title, size, condition)):
@@ -121,7 +130,7 @@ def listing_form(fields, draft, identity):
     description = '\n'.join(filter(None, (description, f'Розмір: {size}', f'Стан: {condition}')))
     if len(description) < 80:
         raise ValueError('Додайте деталі одягу в полі «Опис» або надішліть фото для розпізнавання.')
-    category = fields.get('category_id') or os.getenv('TELEGRAM_OLX_CATEGORY_ID', '')
+    category = fields.get('category_id') or os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
     try:
         publish_queue.positive(category)
     except ValueError:
@@ -136,16 +145,17 @@ def listing_form(fields, draft, identity):
     return {
         **draft, 'confirm': 'yes', 'olx_batch': 'yes',
         'analysis_token': olx_screenshots.analysis_token(identity),
-        'title': title, 'description': description, 'available': 'yes', 'sizes': size,
+        'title': title, 'description': description, 'available': 'yes', 'sizes': size, 'quantity': '1',
+        'brand': fields.get('brand') or draft.get('brand', ''),
         'olx_attributes': os.getenv('TELEGRAM_OLX_ATTRIBUTES', '[]'),
         'purchase_price': price if wholesale else '', 'olx_retail_price': '' if wholesale else price,
         'markup_uah': (markup or '0') if wholesale else '0',
         'supplier_id': supplier if wholesale else '',
-        'olx_account_id': os.getenv('TELEGRAM_OLX_ACCOUNT_ID', ''),
+        'olx_account_id': os.getenv(f'TELEGRAM_{target.upper()}_ACCOUNT_ID', ''),
         'olx_category_id': category,
-        'city_id': os.getenv('TELEGRAM_OLX_CITY_ID', ''),
-        'contact_name': os.getenv('TELEGRAM_OLX_CONTACT_NAME', ''),
-        'phone': os.getenv('TELEGRAM_OLX_PHONE', ''),
+        **{field: os.getenv(f'TELEGRAM_{target.upper()}_{field.upper()}')
+                  or os.getenv(f'TELEGRAM_OLX_{field.upper()}', '')
+           for field in ('city_id', 'contact_name', 'phone')},
         'photo_urls': fields.get('photo_urls', ''),
     }
 
@@ -172,15 +182,16 @@ def register(app, get_db, analyze, save):
             return '', 204
         chat_id = str(chat.get('id'))
         if chat.get('type') == 'private' and chat_id == owner:
-            market = 'olx'
+            target = 'olx'
         elif chat.get('type') in ('group', 'supergroup'):
-            markets = [name for name in ('olx', 'prom', 'rozetka')
+            markets = [name for name in ('olx', 'olx2', 'prom', 'rozetka')
                        if chat_id == os.getenv(f'TELEGRAM_{name.upper()}_CHAT_ID')]
             if len(markets) != 1:
                 return '', 204
-            market = markets[0]
+            target = markets[0]
         else:
             return '', 204
+        market = 'olx' if target == 'olx2' else target
         raw = message.get('text', '').strip()
         try:
             with httpx.Client(timeout=12, follow_redirects=False) as client:
@@ -197,7 +208,7 @@ def register(app, get_db, analyze, save):
                         reply = HELP
                     else:
                         fields, explicit = fields_from_message(message)
-                        if not explicit and os.getenv(f'TELEGRAM_{market.upper()}_AUTO_PUBLISH') != '1':
+                        if not explicit and os.getenv(f'TELEGRAM_{target.upper()}_AUTO_PUBLISH') != '1':
                             raise ValueError(HELP)
                         if market == 'olx' and not publish_queue.enabled():
                             raise ValueError('Надсилання OLX ще не активоване в AutoPost.')
@@ -219,20 +230,27 @@ def register(app, get_db, analyze, save):
                             raise ValueError('Додайте чисте фото товару або поле «Фото» з HTTPS-посиланням.')
                         upload = get_photo(client, token, photos) if photos else None
                         draft = {}
-                        if upload and (screenshot or not all(fields.get(key) for key in ('title', 'size', 'condition', 'description'))):
+                        if upload:
                             image = ai_import.normalized_image(upload)
                             upload.stream.seek(0)
-                            options = {'olx_supplier_prices': 'yes'} if read_screenshot_price else {}
+                            options = {'telegram_market': market, 'telegram_product_text': '\n'.join(
+                                f'{label}: {fields[key]}' for label, key in LABELS.items()
+                                if key in ('title', 'description', 'size', 'condition', 'brand', 'sku') and fields.get(key)
+                            )}
+                            if read_screenshot_price:
+                                options['olx_supplier_prices'] = 'yes'
                             draft = response_data(analyze([image], options))['draft']
                             if read_screenshot_price:
                                 fields['cost'] = draft.get('purchase_price', '')
                                 if not fields['cost']:
                                     raise ValueError('Ціну зі скриншота не визначено. Додайте рядок «Закупівля».')
-                        source = f'telegram:{market}:{chat_id}:{message["message_id"]}'
+                        source = f'telegram:{target}:{chat_id}:{message["message_id"]}'
                         identity = sha256(source.encode()).hexdigest()
                         photos_to_save = [upload] if upload and not screenshot else []
+                        if target == 'olx2' and os.getenv('TELEGRAM_OLX2_ACCOUNT_ID') == os.getenv('TELEGRAM_OLX_ACCOUNT_ID'):
+                            raise ValueError('Для другої групи OLX підключіть інший акаунт.')
                         if market == 'olx':
-                            form = listing_form(fields, draft, identity)
+                            form = listing_form(fields, draft, identity, target)
                             saved = response_data(save(form, photos_to_save))
                             reference = status_token.dumps(saved['publication_id'])
                             reply = f'Завдання OLX №{saved["publication_id"]} збережено.'
@@ -245,12 +263,17 @@ def register(app, get_db, analyze, save):
                             markup = uah_amount(fields.get('markup', ''))
                             if not wholesale or fields.get('available', '').casefold() not in ('так', 'yes', 'в наявності'):
                                 raise ValueError('Вкажіть «Закупівля» і «Наявність: так».')
-                            total = publish_queue.amount(Decimal(price) + Decimal(markup))
+                            total = net_sale_price(market, price, markup)
+                            if market == 'rozetka':
+                                raise ValueError(
+                                    f'Ціна з комісією ROZETKA 21%: {total:.2f} грн. '
+                                    'Для подачі картки у вкладку модерації потрібно підключити API створення товарів.'
+                                )
                             category = fields.get('category_id') or os.getenv(f'TELEGRAM_{market.upper()}_CATEGORY_ID', '')
                             publish_queue.positive(category)
                             form = {
-                                **draft, **{key: fields[key] for key in ('title', 'description', 'brand', 'sku', 'quantity', 'photo_urls') if fields.get(key)},
-                                'confirm': 'yes', 'draft_id': identity[:32], 'available': 'yes',
+                                **draft, **{key: fields[key] for key in ('title', 'description', 'brand', 'sku', 'photo_urls') if fields.get(key)},
+                                'confirm': 'yes', 'draft_id': identity[:32], 'available': 'yes', 'quantity': '1',
                                 'purchase_price': price, 'sale_price': f'{total:.2f}',
                                 'sizes': fields.get('size') or draft.get('sizes', ''),
                             }
