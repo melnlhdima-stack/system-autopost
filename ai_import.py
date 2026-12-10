@@ -99,7 +99,8 @@ def normalized_image(upload):
         raise ImportErrorMessage('Не вдалося прочитати зображення. Підтримуються JPEG, PNG і WebP.') from None
 
 
-def analyze_images(images, model=None, *, prom=False, supplier_prices=False, telegram=False):
+def analyze_images(images, model=None, *, prom=False, supplier_prices=False, telegram=False,
+                   listing_market=None, product_text=''):
     key = os.getenv('OPENAI_API_KEY')
     if not key:
         raise ImportErrorMessage('AI-аналіз недоступний: на сервері не налаштовано OpenAI API.')
@@ -114,6 +115,17 @@ def analyze_images(images, model=None, *, prom=False, supplier_prices=False, tel
     if prom:
         instructions += ('\nFor category, give the most specific relevant Prom.ua category name '
                          'when confident. Do not invent its numeric ID.')
+    if listing_market:
+        content[0]['text'] += '\nДані продавця про цей товар:\n' + product_text
+        limit = 140 if listing_market == 'olx' else 120
+        instructions += (
+            f'\nFor this marketplace, aim for a natural search-oriented title of {limit} characters '
+            'including item type, brand and confirmed details. Use fewer characters if needed for accuracy. '
+            'Read the explicit brand in the supplied product facts if available. Otherwise recognize it '
+            'only from a legible brand name or an unmistakable logo on this specific item. '
+            'A general style or pattern is insufficient. Never claim authenticity. Preserve all '
+            'confirmed sizes and write a substantial, well-structured Ukrainian description.'
+        )
     if supplier_prices:
         instructions += ('\nThe user confirmed the displayed supplier prices are their purchase prices. '
                          'Use the unambiguous current UAH price of this product even without a wholesale label. '

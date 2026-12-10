@@ -993,7 +993,11 @@ def analyze_product_images(images, form):
     prom_quick = form.get('prom') == 'yes'
     olx_batch = not prom_quick and form.get('olx_batch') == 'yes'
     supplier_prices = not prom_quick and form.get('olx_supplier_prices') == 'yes'
-    if prom_quick:
+    telegram_market = form.get('telegram_market')
+    telegram_text = form.get('telegram_product_text', '')
+    if telegram_market:
+        fingerprint = sha256(f'telegram:{telegram_market}:{supplier_prices}:{fingerprint}:{telegram_text}'.encode()).hexdigest()
+    elif prom_quick:
         fingerprint = sha256(('prom:' + fingerprint).encode()).hexdigest()
     elif supplier_prices:
         fingerprint = sha256(('olx-supplier:' + fingerprint).encode()).hexdigest()
@@ -1032,6 +1036,8 @@ def analyze_product_images(images, form):
     draft, failure = None, None
     try:
         options = {'prom': True} if prom_quick else {'supplier_prices': True} if supplier_prices else {}
+        if telegram_market:
+            options.update(listing_market=telegram_market, product_text=telegram_text)
         draft, usage = ai_import.analyze_images(images, model, **options)
     except ai_import.ImportErrorMessage as error:
         failure, usage = str(error), error.usage
@@ -1105,7 +1111,7 @@ def save_ai_product(form, files, *, telegram_target=None):
             marketplace, mapped_category = telegram_target
             linked_photos = olx_screenshots.photo_urls(form.get('photo_urls', ''))
             if marketplace == 'prom':
-                store_ids = [operations.positive_id(os.getenv('TELEGRAM_PROM_STORE_ID', ''))]
+                store_ids = []  # Resolve all 11 active stores in the save transaction.
             else:
                 supplier_id = operations.positive_id(os.getenv('TELEGRAM_ROZETKA_SUPPLIER_ID', ''))
         if (prom_quick or olx_batch or telegram_target) and not (files or linked_photos):
@@ -1140,6 +1146,11 @@ def save_ai_product(form, files, *, telegram_target=None):
                     cur.execute('SELECT id FROM public.suppliers WHERE id = %s FOR KEY SHARE', (supplier_id,))
                     if cur.fetchone() is None:
                         return jsonify(error='Постачальника вже немає. Виберіть іншого або залиште поле порожнім.'), 400
+                if telegram_target and marketplace == 'prom':
+                    cur.execute('SELECT id FROM autopost_ai.stores WHERE is_active AND prom_api_token IS NOT NULL ORDER BY id FOR SHARE')
+                    store_ids = [row[0] for row in cur.fetchall()]
+                    if len(store_ids) != 11:
+                        return jsonify(error=f'Потрібно 11 активних магазинів Prom із підключеним API. Знайдено {len(store_ids)}.'), 400
                 if store_ids:
                     cur.execute('SELECT id FROM autopost_ai.stores WHERE id=ANY(%s) AND is_active FOR SHARE',
                                 (store_ids,))
@@ -1179,9 +1190,9 @@ def save_ai_product(form, files, *, telegram_target=None):
                     prom_store_jobs.create_drafts(cur, product_id, store_ids)
                 if telegram_target and marketplace == 'prom':
                     cur.execute('''UPDATE autopost_ai.prom_listings SET state='preparing',price=%s,
-                        manual_price=true,portal_category_id=%s,card=%s WHERE product_id=%s AND store_id=%s''',
+                        manual_price=true,portal_category_id=%s,card=%s WHERE product_id=%s AND store_id=ANY(%s)''',
                         (fields['sale_price'], mapped_category, Json({'telegram_auto_queue': True}),
-                         product_id, store_ids[0]))
+                         product_id, store_ids))
                 if telegram_target and marketplace == 'rozetka':
                     cur.execute('''INSERT INTO autopost_ai.rozetka_stock (supplier_id,external_id,quantity)
                         VALUES (%s,%s,%s)''', (supplier_id, external_id, int(fields['quantity'])))

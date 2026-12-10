@@ -13,6 +13,7 @@ from psycopg2.extras import Json, RealDictCursor
 from prom_export import build_feed
 from prom_import_builder import DescriptionParser, enrich_product_with_ai
 import prom_store_api as api
+from publish_queue import listing_title
 from prom_store_pricing import SOURCE_JOIN, price_for
 
 ROWS = """
@@ -102,12 +103,18 @@ async def prepare_cards(get_db, rows, client, rules):
     async def prepare(row):
         try:
             raw = {**row, 'id': row['product_id'], 'sku': f"catalog:{row['product_id']}"}
+            auto_queue = row['manual_price'] and (row['card'] or {}).get('telegram_auto_queue') is True
             settings = {
                 'store_id': f"prom-store:{row['store_id']}", 'default_brand': row['brand'] or 'Без бренду',
                 'style_prompt': row['style_prompt'], 'style_variant': row['store_id'] % 4,
                 'get_db': get_db, 'client': client, 'semaphore': semaphore,
             }
-            card = validate_card(await enrich_product_with_ai(raw, settings))
+            if auto_queue:
+                settings['telegram_title_limit'] = 120
+            card = await enrich_product_with_ai(raw, settings)
+            if auto_queue:
+                card = {**card, 'seo_title': listing_title(card['seo_title'], 120)}
+            card = validate_card(card)
             same = False
             with closing(get_db()) as conn, conn, conn.cursor() as cur:
                 cur.execute('SELECT pg_advisory_xact_lock(%s)', (row['product_id'],))
@@ -116,7 +123,6 @@ async def prepare_cards(get_db, rows, client, rules):
                       (lower(card->>'seo_title')=lower(%s) OR card->>'description_html'=%s) LIMIT 1""",
                     (row['product_id'], row['id'], card['seo_title'], card['description_html']))
                 same = cur.fetchone() is not None
-                auto_queue = row['manual_price'] and (row['card'] or {}).get('telegram_auto_queue') is True
                 if auto_queue:
                     card['photos'] = list(row['images'])
                     price = row['price']

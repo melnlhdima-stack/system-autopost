@@ -281,6 +281,12 @@ async def enrich_product_with_ai(raw_product, store_config):
             source = {key: raw_product.get(key) for key in
                       ('title', 'description', 'brand', 'category', 'attributes', 'size')}
             instructions = INSTRUCTIONS
+            if store_config.get('telegram_title_limit') == 120:
+                instructions += (
+                    '\nДля цієї картки ціль української назви — 120 символів. '
+                    'Став тип товару й підтверджений бренд ближче до початку. '
+                    'Доповнюй назву тільки підтвердженими пошуковими ознаками.'
+                )
             style_variant = store_config.get('style_variant')
             if style_variant is not None:
                 emphasis = ('призначення', 'конструкція', 'комплектація', 'сценарії використання')
