@@ -51,10 +51,16 @@ def prepare(form, fields):
         fingerprint = serializer().loads(form.get('analysis_token', ''), max_age=7 * 24 * 3600)
     except BadSignature:
         raise ValueError('Розпізнайте цей товар перед відправленням до OLX.') from None
-    cost = publish_queue.amount(fields['purchase_price'].replace(',', '.'))
-    markup = number(form.get('markup_uah', '0'))
-    fields['purchase_price'] = str(cost)
-    fields['sale_price'] = str(publish_queue.amount(cost + markup))
+    retail = form.get('olx_retail_price')
+    if retail:
+        if form.get('supplier_id') or fields['purchase_price']:
+            raise ValueError('Роздрібну ціну вказуйте окремо від закупівельної.')
+        fields['sale_price'] = str(publish_queue.amount(retail))
+    else:
+        cost = publish_queue.amount(fields['purchase_price'].replace(',', '.'))
+        markup = number(form.get('markup_uah', '0'))
+        fields['purchase_price'] = str(cost)
+        fields['sale_price'] = str(publish_queue.amount(cost + markup))
     if fields['available'] is not True or (fields['quantity'] and not fields['quantity'].strip('0')):
         raise ValueError('Підтвердьте, що товар у наявності.')
     draft_id = sha256(f'olx-screenshot:{account_id}:{fingerprint}'.encode()).hexdigest()[:32]

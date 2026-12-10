@@ -18,6 +18,7 @@ import operations
 import olx_auth
 import olx_screenshots
 import telegram_posts
+import telegram_olx
 import store_removal
 import supplier_sync
 import prom_export
@@ -72,7 +73,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_combined_cover', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
+    if request.path == '/health' or request.endpoint in ('telegram_olx.receive', 'prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_combined_cover', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
@@ -810,12 +811,13 @@ def read_product(product_id):
     return product
 
 
-def product_form_values(unknown_availability=False):
+def product_form_values(unknown_availability=False, form=None):
+    form = request.form if form is None else form
     fields = {
-        field: request.form.get(field, '').strip()
+        field: form.get(field, '').strip()
         for field in ('title', 'sku', 'category', 'brand', 'description', 'purchase_price', 'sale_price', 'quantity', 'photo_urls')
     }
-    fields['available'] = {'on': True, 'yes': True, 'no': False, '': None}.get(request.form.get('available', '' if unknown_availability else 'no'), False)
+    fields['available'] = {'on': True, 'yes': True, 'no': False, '': None}.get(form.get('available', '' if unknown_availability else 'no'), False)
     fields['images'] = [line.strip() for line in fields['photo_urls'].splitlines() if line.strip()]
     return fields
 
@@ -973,17 +975,21 @@ def ai_analyze():
         images = [ai_import.normalized_image(file) for file in files]
     except ai_import.ImportErrorMessage as error:
         return jsonify(error=str(error)), 400
-    repeat_from = request.form.get('repeat_from')
+    return analyze_product_images(images, request.form)
+
+
+def analyze_product_images(images, form):
+    repeat_from = form.get('repeat_from')
     if repeat_from is not None and (
-        request.form.get('confirm_repeat') != 'yes' or not re.fullmatch(r'[1-9][0-9]{0,18}', repeat_from)
+        form.get('confirm_repeat') != 'yes' or not re.fullmatch(r'[1-9][0-9]{0,18}', repeat_from)
     ):
         return jsonify(error='Підтвердьте новий платний аналіз.'), 400
 
     fingerprint, images = ai_usage.screenshot_batch(images)
     source_fingerprint = fingerprint
-    prom_quick = request.form.get('prom') == 'yes'
-    olx_batch = not prom_quick and request.form.get('olx_batch') == 'yes'
-    supplier_prices = not prom_quick and request.form.get('olx_supplier_prices') == 'yes'
+    prom_quick = form.get('prom') == 'yes'
+    olx_batch = not prom_quick and form.get('olx_batch') == 'yes'
+    supplier_prices = not prom_quick and form.get('olx_supplier_prices') == 'yes'
     if prom_quick:
         fingerprint = sha256(('prom:' + fingerprint).encode()).hexdigest()
     elif supplier_prices:
@@ -1051,31 +1057,35 @@ def ai_daily_usage():
 
 @app.post('/ai-import/save')
 def ai_save():
-    draft_id = request.form.get('draft_id', '')
-    olx_batch = request.form.get('olx_batch') == 'yes'
-    prom_quick = request.form.get('prom') == 'yes'
-    if (request.form.get('confirm') != 'yes' or (olx_batch and prom_quick)
+    return save_ai_product(request.form, request.files.getlist('photos'))
+
+
+def save_ai_product(form, files):
+    draft_id = form.get('draft_id', '')
+    olx_batch = form.get('olx_batch') == 'yes'
+    prom_quick = form.get('prom') == 'yes'
+    if (form.get('confirm') != 'yes' or (olx_batch and prom_quick)
             or (not olx_batch and not re.fullmatch(r'[a-f0-9]{32}', draft_id))):
         return jsonify(error='Підтвердьте збереження цієї чернетки.'), 400
 
-    fields = product_form_values(unknown_availability=True)
+    fields = product_form_values(unknown_availability=True, form=form)
     attributes = {}
     destination = 'prom_multi.cards' if prom_quick else 'product_detail'
     store_ids = []
     linked_photos = []
     try:
         if olx_batch:
-            publication = olx_screenshots.prepare(request.form, fields)
+            publication = olx_screenshots.prepare(form, fields)
             draft_id = publication['draft_id']
-            linked_photos = olx_screenshots.photo_urls(request.form.get('photo_urls', ''))
+            linked_photos = olx_screenshots.photo_urls(form.get('photo_urls', ''))
         values = validate_product(fields, False)
         for name in (*ai_import.ATTRIBUTE_LABELS, 'source_title'):
-            value = request.form.get(name, '').strip()
+            value = form.get(name, '').strip()
             if len(value) > ai_import.AI_FIELDS[name] or '\x00' in value:
                 raise ValueError('Перевірте довжину додаткових характеристик.')
             if value:
                 attributes[name] = value
-        raw_supplier = request.form.get('supplier_id', '')
+        raw_supplier = form.get('supplier_id', '')
         if raw_supplier and (
             not raw_supplier.isascii() or not raw_supplier.isdecimal() or len(raw_supplier) > 19
             or not 0 < int(raw_supplier) < 2**63
@@ -1084,11 +1094,10 @@ def ai_save():
         supplier_id = int(raw_supplier) if raw_supplier else None
         if prom_quick:
             store_ids = list(dict.fromkeys(operations.positive_id(value)
-                                           for value in request.form.getlist('store_id')))
+                                           for value in form.getlist('store_id')))
             if not 1 <= len(store_ids) <= 10:
                 raise ValueError('Оберіть від одного до десяти магазинів Prom.ua.')
-            linked_photos = prom_store_jobs.parse_photo_urls(request.form.get('photo_urls', ''))
-        files = request.files.getlist('photos')
+            linked_photos = prom_store_jobs.parse_photo_urls(form.get('photo_urls', ''))
         if (prom_quick or olx_batch) and not (files or linked_photos):
             raise ValueError('Додайте чисті фото товару або HTTPS-посилання на них.')
         if len(files) + len(linked_photos) > ai_import.PHOTO_LIMIT:
@@ -1126,8 +1135,8 @@ def ai_save():
                 if olx_batch and supplier_id is not None:
                     with conn.cursor(cursor_factory=RealDictCursor) as pricing_cur:
                         fields['sale_price'] = str(olx_screenshots.sale_price(
-                            pricing_cur, supplier_id, fields, request.form.get('markup_uah', '0'),
-                            request.form.get('pricing_group'),
+                            pricing_cur, supplier_id, fields, form.get('markup_uah', '0'),
+                            form.get('pricing_group'),
                         ))
                     values = validate_product(fields, False)
                 for photo in photos:
@@ -1412,6 +1421,7 @@ marketplace_pricing_views.register(app, lambda: get_db())
 prom_multi_views.register(app, lambda: get_db())
 olx_screenshots.register(app, lambda: get_db())
 telegram_posts.register(app, lambda: get_db())
+telegram_olx.register(app, lambda: get_db(), analyze_product_images, save_ai_product)
 store_removal.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
