@@ -26,6 +26,7 @@ import prom_photo_frames
 import prom_supplier_feeds
 import prom_combined_feed
 import prom_prepared_archive
+import prom_prebuilt_covers
 import prom_store_feed_copy
 import prom_csv_export
 import rozetka
@@ -604,10 +605,13 @@ def prom_combined_xml(token, archive=False):
         serializer = URLSafeSerializer(app.secret_key, salt='prom-combined-cover-v1')
         cover_path = url_for('prom_combined_cover', key='PHOTO_KEY', _external=True, _scheme='https')
 
+        prebuild = False
+
         def cover_url(source, frame):
             if frame in prom_photo_frames.FRAMES and frame != 'off' and len(source) <= 2048:
                 if source.startswith('https://'):
-                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame, prom_photo_frames.RENDER_REVISION]))
+                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame, prom_prebuilt_covers.READY_REVISION
+                                                                     if prebuild else prom_photo_frames.RENDER_REVISION]))
             return source
 
         def read_xml():
@@ -623,12 +627,19 @@ def prom_combined_xml(token, archive=False):
             if row[0].get('prepared_archive'):
                 revision = sha256(json.dumps([row[0], prom_photo_frames.RENDER_REVISION], sort_keys=True).encode()).hexdigest()[:24]
 
+                prebuild = row[0].get('prebuild_covers') is True
+
                 def archive_chunks():
-                    yield from prom_combined_feed.gzip_chunks(read_xml(), level=1)
+                    chunks = prom_combined_feed.gzip_chunks(read_xml(), level=1)
+                    if prebuild:
+                        yield from prom_prebuilt_covers.prepare_archive(chunks, build_combined_cover)
+                    else:
+                        yield from chunks
 
                 path = prom_prepared_archive.get(
                     f'{token}-{revision}', archive_chunks,
-                    lambda exc: app.logger.warning('Prom archive refresh failed: %s', type(exc).__name__))
+                    lambda exc: app.logger.warning('Prom archive refresh failed: %s', str(exc)
+                        if str(exc).endswith('Prom cover photos could not be prepared') else type(exc).__name__))
                 if path is None:
                     return Response('Фід готується.', status=503, headers={'Retry-After': '60'})
                 return send_file(path, mimetype='application/gzip', as_attachment=True,
@@ -650,24 +661,41 @@ def prom_combined_xml(token, archive=False):
     return Response(payload, mimetype='application/xml', headers=headers)
 
 
+def combined_cover_details(key):
+    serializer = URLSafeSerializer(app.secret_key, salt='prom-combined-cover-v1')
+    parts = serializer.loads(key)
+    if not isinstance(parts, list) or len(parts) not in (2, 3):
+        raise ValueError('Invalid cover')
+    source, frame = parts[:2]
+    if (not isinstance(frame, str) or frame not in prom_photo_frames.PALETTES
+            or not isinstance(source, str) or not source.startswith('https://')):
+        raise ValueError('Invalid cover')
+    return source, frame
+
+
+def build_combined_cover(key):
+    source, frame = combined_cover_details(key)
+    try:
+        data = download_feed(source, max_bytes=10 * 1024 * 1024, timeout=6, user_agent='Mozilla/5.0')
+        return prom_photo_frames.render(data, frame, ())
+    except (Image.DecompressionBombError, HTTPException) as error:
+        raise ValueError('Source photo unavailable') from error
+
+
 @app.get('/prom/combined/photos/<key>.jpg')
 def prom_combined_cover(key):
     if len(key) > 3000:
         abort(404)
-    serializer = URLSafeSerializer(app.secret_key, salt='prom-combined-cover-v1')
     try:
-        parts = serializer.loads(key)
-        if not isinstance(parts, list) or len(parts) not in (2, 3):
-            abort(404)
-        source, frame = parts[:2]
+        source, _ = combined_cover_details(key)
     except (BadSignature, ValueError, TypeError):
         abort(404)
-    if frame not in prom_photo_frames.FRAMES or frame == 'off' or not isinstance(source, str) or not source.startswith('https://'):
-        abort(404)
+    cached = prom_prebuilt_covers.cache_path(key)
+    if cached.is_file():
+        return send_file(cached, mimetype='image/jpeg', max_age=3600)
     try:
-        data = download_feed(source, max_bytes=10 * 1024 * 1024, timeout=6, user_agent='Mozilla/5.0')
-        image = prom_photo_frames.render(data, frame, ())
-    except (OSError, ValueError, Image.DecompressionBombError, HTTPException):
+        image = build_combined_cover(key)
+    except (OSError, ValueError):
         return redirect(source, code=302)
     return Response(image, mimetype='image/jpeg', headers={'Cache-Control': 'public, max-age=3600'})
 
