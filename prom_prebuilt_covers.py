@@ -27,9 +27,10 @@ def prepare_archive(chunks, build_cover):
             for _, offer in iterparse(xml, events=('end',)):
                 if offer.tag != 'offer':
                     continue
-                path = urlsplit(offer.findtext('picture') or '').path
-                if path.startswith(PREFIX) and path.endswith('.jpg'):
-                    keys.add(path[len(PREFIX):-4])
+                for picture in offer.findall('picture'):
+                    path = urlsplit(picture.text or '').path
+                    if path.startswith(PREFIX) and path.endswith('.jpg'):
+                        keys.add(path[len(PREFIX):-4])
                 offer.clear()
 
         def prepare(key):
@@ -53,7 +54,7 @@ def prepare_archive(chunks, build_cover):
         with ThreadPoolExecutor(max_workers=4) as workers:
             failed = sum(not ok for ok in workers.map(prepare, keys))
         if failed:
-            raise OSError(f'{failed} of {len(keys)} Prom cover photos could not be prepared')
+            raise OSError(f'{failed} of {len(keys)} Prom framed photos could not be prepared')
         archive.seek(0)
         while chunk := archive.read(256 * 1024):
             yield chunk

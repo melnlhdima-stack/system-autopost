@@ -639,7 +639,7 @@ def prom_combined_xml(token, archive=False):
                 path = prom_prepared_archive.get(
                     f'{token}-{revision}', archive_chunks,
                     lambda exc: app.logger.warning('Prom archive refresh failed: %s', str(exc)
-                        if str(exc).endswith('Prom cover photos could not be prepared') else type(exc).__name__))
+                        if str(exc).endswith('Prom framed photos could not be prepared') else type(exc).__name__))
                 if path is None:
                     return Response('Фід готується.', status=503, headers={'Retry-After': '60'})
                 return send_file(path, mimetype='application/gzip', as_attachment=True,
