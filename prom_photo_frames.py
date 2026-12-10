@@ -6,6 +6,8 @@ from pathlib import Path
 
 from PIL import Image, ImageDraw, ImageFont, ImageOps
 
+RENDER_REVISION = 2
+
 FRAMES = {
     'off': 'Без рамки',
     'purple': 'Фіолетова',
@@ -35,15 +37,19 @@ def cover_source(images):
 
 
 def revision(source, frame, badges):
-    return sha256(json.dumps([1, source, frame, badges]).encode()).hexdigest()[:24]
+    return sha256(json.dumps([RENDER_REVISION, source, frame, badges]).encode()).hexdigest()[:24]
 
 
 def render(source, frame, badges):
     with Image.open(BytesIO(source), formats=['JPEG', 'PNG', 'WEBP', 'GIF']) as original:
         if original.width * original.height > 16_000_000:
             raise ValueError('Photo exceeds pixel limit')
-        photo = ImageOps.exif_transpose(original).convert('RGBA')
-    photo.thumbnail((920 if badges else 1120, 1120), Image.Resampling.LANCZOS)
+        box = (920 if badges else 1120, 1120)
+        orientation = original.getexif().get(274)
+        source_box = box[::-1] if orientation in (5, 6, 7, 8) else box
+        original.thumbnail(source_box, Image.Resampling.LANCZOS)
+        ImageOps.exif_transpose(original, in_place=True)
+        photo = original.convert('RGBA')
     canvas = Image.new('RGB', (1200, 1200), 'white')
     left = 600 - photo.width // 2 - (95 if badges else 0)
     canvas.paste(photo, (left, 600 - photo.height // 2), photo)
@@ -51,7 +57,8 @@ def render(source, frame, badges):
     primary, accent = ('#6926DA', '#5420A7') if frame == 'purple' else ('#1739AC', '#F9D52E')
     draw.rounded_rectangle((6, 6, 1193, 1193), radius=28, outline=primary, width=13)
     draw.line((34, 26, 1165, 26), fill=accent, width=5)
-    font = ImageFont.truetype(str(FONT), 25)
+    if badges:
+        font = ImageFont.truetype(str(FONT), 25)
     for index, key in enumerate(badges):
         lines = {
             'dispatch': 'Швидка\nвідправка',

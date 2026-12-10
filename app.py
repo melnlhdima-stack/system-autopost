@@ -94,7 +94,8 @@ def protect_application():
 def security_headers(response):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'DENY'
-    response.headers['Cache-Control'] = 'no-store'
+    if request.endpoint not in ('prom_combined_cover', 'prom_supplier_cover') or response.status_code != 200:
+        response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response
 
@@ -606,7 +607,7 @@ def prom_combined_xml(token, archive=False):
         def cover_url(source, frame):
             if frame in prom_photo_frames.FRAMES and frame != 'off' and len(source) <= 2048:
                 if source.startswith('https://'):
-                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame]))
+                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame, prom_photo_frames.RENDER_REVISION]))
             return source
 
         def read_xml():
@@ -620,7 +621,7 @@ def prom_combined_xml(token, archive=False):
             if row is None:
                 abort(404)
             if row[0].get('prepared_archive'):
-                revision = sha256(json.dumps(row[0], sort_keys=True).encode()).hexdigest()[:24]
+                revision = sha256(json.dumps([row[0], prom_photo_frames.RENDER_REVISION], sort_keys=True).encode()).hexdigest()[:24]
 
                 def archive_chunks():
                     yield from prom_combined_feed.gzip_chunks(read_xml(), level=1)
@@ -655,10 +656,13 @@ def prom_combined_cover(key):
         abort(404)
     serializer = URLSafeSerializer(app.secret_key, salt='prom-combined-cover-v1')
     try:
-        source, frame = serializer.loads(key)
+        parts = serializer.loads(key)
+        if not isinstance(parts, list) or len(parts) not in (2, 3):
+            abort(404)
+        source, frame = parts[:2]
     except (BadSignature, ValueError, TypeError):
         abort(404)
-    if frame not in prom_photo_frames.FRAMES or frame == 'off' or not source.startswith('https://'):
+    if frame not in prom_photo_frames.FRAMES or frame == 'off' or not isinstance(source, str) or not source.startswith('https://'):
         abort(404)
     try:
         data = download_feed(source, max_bytes=10 * 1024 * 1024, timeout=6, user_agent='Mozilla/5.0')
