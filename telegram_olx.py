@@ -2,12 +2,13 @@
 from contextlib import closing
 from decimal import Decimal, ROUND_CEILING
 from hashlib import sha256
+import hmac
 from io import BytesIO
 import os
 import re
-from secrets import compare_digest
+from secrets import compare_digest, token_hex
 
-from flask import Blueprint, abort, request
+from flask import Blueprint, abort, render_template, request, session
 import httpx
 from itsdangerous import BadSignature, URLSafeSerializer
 import psycopg2
@@ -163,10 +164,65 @@ def listing_form(fields, draft, identity, target):
 def register(app, get_db, analyze, save):
     status_token = URLSafeSerializer(app.secret_key, salt='telegram-olx-status')
 
+    def webhook_secret():
+        explicit = os.getenv('TELEGRAM_OLX_WEBHOOK_SECRET', '')
+        app_key = app.secret_key
+        if explicit or not app_key:
+            return explicit
+        key = app_key.encode() if isinstance(app_key, str) else app_key
+        return hmac.new(key, b'telegram-olx-webhook-v1', sha256).hexdigest()
+
+    @bp.route('/integrations/telegram/setup', methods=['GET', 'POST'])
+    def setup():
+        csrf = session.setdefault('csrf', token_hex(32))
+        pairs = {}
+        note = ''
+        if request.method == 'POST':
+            token = os.getenv('TELEGRAM_OLX_BOT_TOKEN', '')
+            if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', token):
+                abort(503, description='Збережіть токен окремого бота в Render.')
+            try:
+                with httpx.Client(timeout=8, follow_redirects=False) as client:
+                    bot = telegram_json(client, token, 'getMe')
+                    username = bot['username']
+                    if username.casefold() != 'melnuchyk_market_autopost_bot':
+                        raise ValueError('У Render збережено токен іншого бота.')
+                    if request.form.get('action') == 'register':
+                        keys = dict(olx='OLX', olx2='OLX2', prom='PROM', rozetka='ROZETKA')
+                        ids = [os.getenv(f'TELEGRAM_{name}_CHAT_ID', '') for name in keys.values()]
+                        owner = os.getenv('TELEGRAM_OLX_USER_ID', '')
+                        if (len(set(ids)) != 4 or not all(re.fullmatch(r'-[0-9]+', value) for value in ids)
+                                or not re.fullmatch(r'[0-9]+', owner) or not webhook_secret()):
+                            raise ValueError('Спочатку збережіть у Render чотири ID груп і ID власника.')
+                        telegram_json(client, token, 'setWebhook',
+                                      url='https://system-autopost.onrender.com/integrations/telegram/olx',
+                                      secret_token=webhook_secret(), allowed_updates=['message'])
+                        note = 'Telegram підтвердив підключення webhook.'
+                    else:
+                        info = telegram_json(client, token, 'getWebhookInfo')
+                        if info.get('url'):
+                            raise ValueError('Webhook уже підключений. Використайте раніше збережені ID груп.')
+                        updates = telegram_json(client, token, 'getUpdates', limit=100, allowed_updates=['message'])
+                        for update in updates:
+                            message = update.get('message') or {}
+                            chat = message.get('chat') or {}
+                            sender = message.get('from') or {}
+                            command = re.fullmatch(r'/bind_(olx|olx2|prom|rozetka)@' + re.escape(username),
+                                                   message.get('text', ''), flags=re.IGNORECASE)
+                            if (command and chat.get('type') in ('group', 'supergroup')
+                                    and type(chat.get('id')) is int and type(sender.get('id')) is int):
+                                pairs[command[1].lower()] = (chat['id'], sender['id'])
+                        note = 'Знайдено групи.' if pairs else 'Команди прив’язки ще не отримано.'
+            except (httpx.HTTPError, KeyError):
+                note = 'Не вдалося отримати підтвердження Telegram. Перевірте токен і повторіть.'
+            except ValueError as error:
+                note = str(error)
+        return render_template('telegram_setup.html', csrf=csrf, pairs=pairs, note=note)
+
     @bp.post('/integrations/telegram/olx')
     def receive():
         token = os.getenv('TELEGRAM_OLX_BOT_TOKEN', '')
-        secret = os.getenv('TELEGRAM_OLX_WEBHOOK_SECRET', '')
+        secret = webhook_secret()
         owner = os.getenv('TELEGRAM_OLX_USER_ID', '')
         if not re.fullmatch(r'[0-9]+:[A-Za-z0-9_-]+', token) or not secret or not owner:
             abort(404)

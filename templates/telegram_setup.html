@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="uk">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Прив’язка груп Telegram</title>
+<main>
+<h1>Прив’язка груп Telegram</h1>
+<p>Надішліть відповідну команду в кожній групі.</p>
+<ul>
+<li>OLX 1 <code>/bind_olx@melnuchyk_market_autopost_bot</code></li>
+<li>OLX 2 <code>/bind_olx2@melnuchyk_market_autopost_bot</code></li>
+<li>Prom <code>/bind_prom@melnuchyk_market_autopost_bot</code></li>
+<li>ROZETKA <code>/bind_rozetka@melnuchyk_market_autopost_bot</code></li>
+</ul>
+<form method="post">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<button name="action" value="discover">Знайти групи</button>
+<button name="action" value="register">Підключити Telegram</button>
+</form>
+{% if note %}<p role="status">{{ note }}</p>{% endif %}
+{% if pairs %}
+<p>Збережіть знайдені ID груп у Render, а ID відправника вкажіть як TELEGRAM_OLX_USER_ID.</p>
+<ul>
+{% for market, ids in pairs.items() %}
+<li>TELEGRAM_{{ market|upper }}_CHAT_ID = {{ ids[0] }} · ID відправника {{ ids[1] }}</li>
+{% endfor %}
+</ul>
+{% endif %}
+</main>
+</html>
