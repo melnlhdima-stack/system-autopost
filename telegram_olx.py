@@ -31,7 +31,7 @@ HELP = (
     'Скриншот: так і чисте фото через поле Фото.'
 )
 LABELS = {
-    'назва': 'title', 'бренд': 'brand', 'артикул': 'sku', 'кількість': 'quantity', 'опис': 'description', 'розмір': 'size', 'стан': 'condition',
+    'місто': 'city', 'район': 'district', 'назва': 'title', 'бренд': 'brand', 'артикул': 'sku', 'кількість': 'quantity', 'опис': 'description', 'розмір': 'size', 'стан': 'condition',
     'ціна': 'retail', 'закупівля': 'cost', 'націнка': 'markup', 'наявність': 'available',
     'категорія': 'category_id', 'фото': 'photo_urls', 'скриншот': 'screenshot',
 }
@@ -118,6 +118,24 @@ def response_data(result):
     return data
 
 
+def listing_location(fields):
+    city = fields.get('city', '').casefold() or 'київ'
+    cities = {'київ': 'KYIV', 'харків': 'KHARKIV'}
+    if city not in cities:
+        raise ValueError('Вкажіть «Місто: Київ» або «Місто: Харків».')
+    city_key = f'TELEGRAM_OLX_{cities[city]}'
+    city_id = os.getenv(f'{city_key}_CITY_ID', '')
+    if not city_id:
+        raise ValueError(f'Налаштуйте ID міста OLX для {city}.')
+    district_id = fields.get('district') or os.getenv(f'{city_key}_DISTRICT_ID', '')
+    if district_id:
+        try:
+            publish_queue.positive(district_id)
+        except ValueError:
+            raise ValueError('У полі «Район» вкажіть числовий ID району OLX для вибраного міста.') from None
+    return {'city_id': city_id, 'district_id': district_id}
+
+
 def listing_form(fields, draft, identity, target):
     price, wholesale = price_fields(fields)
     if fields.get('available', '').casefold() not in ('так', 'yes', 'в наявності'):
@@ -148,15 +166,17 @@ def listing_form(fields, draft, identity, target):
         'analysis_token': olx_screenshots.analysis_token(identity),
         'title': title, 'description': description, 'available': 'yes', 'sizes': size, 'quantity': '1',
         'brand': fields.get('brand') or draft.get('brand', ''),
+        'condition': condition,
         'olx_attributes': os.getenv('TELEGRAM_OLX_ATTRIBUTES', '[]'),
         'purchase_price': price if wholesale else '', 'olx_retail_price': '' if wholesale else price,
         'markup_uah': (markup or '0') if wholesale else '0',
         'supplier_id': supplier if wholesale else '',
         'olx_account_id': os.getenv(f'TELEGRAM_{target.upper()}_ACCOUNT_ID', ''),
         'olx_category_id': category,
+        **listing_location(fields),
         **{field: os.getenv(f'TELEGRAM_{target.upper()}_{field.upper()}')
                   or os.getenv(f'TELEGRAM_OLX_{field.upper()}', '')
-           for field in ('city_id', 'contact_name', 'phone')},
+           for field in ('contact_name', 'phone')},
         'photo_urls': fields.get('photo_urls', ''),
     }
 

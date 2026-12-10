@@ -1088,7 +1088,8 @@ def save_ai_product(form, files, *, telegram_target=None):
             draft_id = publication['draft_id']
             linked_photos = olx_screenshots.photo_urls(form.get('photo_urls', ''))
         values = validate_product(fields, False)
-        for name in (*ai_import.ATTRIBUTE_LABELS, 'source_title'):
+        extra_attributes = ai_import.OLX_ATTRIBUTE_LABELS if olx_batch else ()
+        for name in (*ai_import.ATTRIBUTE_LABELS, *extra_attributes, 'source_title'):
             value = form.get(name, '').strip()
             if len(value) > ai_import.AI_FIELDS[name] or '\x00' in value:
                 raise ValueError('Перевірте довжину додаткових характеристик.')
