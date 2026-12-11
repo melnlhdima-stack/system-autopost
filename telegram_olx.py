@@ -376,8 +376,15 @@ def register(app, get_db, analyze, save):
                         if market == 'olx':
                             form = listing_form(fields, draft, identity, target)
                             saved = response_data(save(form, photos_to_save))
-                            reference = status_token.dumps(saved['publication_id'])
-                            reply = f'Завдання OLX №{saved["publication_id"]} збережено.'
+                            publication_id = saved['publication_id']
+                            reference = status_token.dumps(publication_id)
+                            reply = f'Завдання OLX №{publication_id} збережено.'
+                            if not saved.get('duplicate'):
+                                results = publish_queue.run_due(get_db, limit=1, publication_id=publication_id)
+                                if results and results[0]['state'] == 'submitted':
+                                    reply = f'Оголошення №{publication_id} передано в OLX.'
+                                elif results and results[0]['state'] == 'review':
+                                    reply = f'Оголошення №{publication_id} потребує перевірки в AutoPost.'
                             if not saved.get('duplicate') and 'markup' in fields:
                                 total = Decimal(form['purchase_price']) + Decimal(form['markup_uah'])
                                 reply += f' Ціна продажу: {total:.2f} грн.'
