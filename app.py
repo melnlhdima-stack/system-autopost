@@ -25,6 +25,7 @@ import prom_export
 import prom_photo_frames
 import prom_supplier_feeds
 import prom_combined_feed
+import prom_combined_stock
 import prom_prepared_archive
 import prom_prebuilt_covers
 import prom_store_feed_copy
@@ -580,6 +581,30 @@ def prom_combined_settings():
     return render_template('index.html', page='prom_combined_settings', combined_token=token,
                            combined_categories=categories, combined_settings=settings, source_groups=source_groups,
                            csrf=session['csrf'], photo_frames=prom_photo_frames.FRAMES)
+
+
+@app.get('/prom/combined/stock/<token>.xml.gz')
+def prom_combined_stock_archive(token):
+    from defusedxml.common import DefusedXmlException
+    from xml.etree.ElementTree import ParseError
+
+    if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
+        abort(404)
+
+    def fetch(url, destination):
+        return download_feed(url, destination=destination, max_bytes=128 * 1024 * 1024,
+                             timeout=45, user_agent='Mozilla/5.0')
+
+    try:
+        payload = prom_combined_stock.get(get_db, token, fetch)
+    except (OSError, ValueError, psycopg2.Error, HTTPException, ParseError, DefusedXmlException) as error:
+        app.logger.warning('Prom stock refresh failed: %s', type(error).__name__)
+        return Response('Не вдалося оновити залишки.', status=503, headers={'Retry-After': '60'})
+    if payload is None:
+        abort(404)
+    return Response(payload, mimetype='application/gzip',
+                    headers={'Cache-Control': 'no-store',
+                             'Content-Disposition': 'attachment; filename="prom-stock.xml.gz"'})
 
 
 @app.get('/prom/combined/<token>.xml.gz')
