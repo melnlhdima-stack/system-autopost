@@ -258,9 +258,8 @@ def listing_form(fields, draft, identity, target):
     product_type = draft.get('supplier_product_type')
     category = fields.get('category_id')
     if not category and product_type in ('SUITS', 'JEANS'):
-        category = os.getenv(f'TELEGRAM_{target.upper()}_{product_type}_CATEGORY_ID', '')
-        if not category:
-            raise ValueError('Для цього типу товару потрібен ID категорії OLX.')
+        default_category = {'SUITS': '2756', 'JEANS': '2741'}[product_type]
+        category = os.getenv(f'TELEGRAM_{target.upper()}_{product_type}_CATEGORY_ID') or default_category
     if not category:
         category = os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
     try:
