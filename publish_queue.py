@@ -294,21 +294,28 @@ def run_due(get_db, limit=3, *, publication_id=None):
         if not row['valid']:
             results.append(dict(id=pid,state='review'))
             continue
+        stage = 'account authorization'
         try:
             tokens=olx_auth.unseal(cipher,row['encrypted_tokens'],row['account_id'],row['external_user_id'])
             token=tokens['access_token']
+            stage = 'existing advert lookup'
             record=lookup(token,row['external_id'])
             if record is None:
                 payload = dict(row['payload'])
                 facts = payload.pop('_catalog_facts', {})
                 if not payload['description'].startswith(SHIPPING_INTRO + '\n\n'):
                     payload['description'] = listing_description(payload['description'], {})
+                stage = 'category validation'
                 olx_api.validate_category(token, payload, catalog_facts=facts)
+                stage = 'advert creation'
                 record=remote_record(olx_api.request_json(BASE,'POST',payload,token))
+            stage = 'local status update'
             finish(get_db,pid,record)
             results.append(dict(id=pid,state='submitted'))
         except Exception as exc:
-            log.warning('Publication %s needs review: %s',pid,type(exc).__name__)
+            # OLXError messages are generated locally and exclude response bodies and tokens.
+            detail = str(exc) if isinstance(exc, olx_api.OLXError) else type(exc).__name__
+            log.warning('Publication %s needs review during %s: %s', pid, stage, detail)
             finish(get_db,pid)
             results.append(dict(id=pid,state='review'))
     return results
