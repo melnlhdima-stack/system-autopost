@@ -278,6 +278,25 @@ def finish(get_db,pid,record=None):
                 cur.execute('UPDATE public.publications SET status=%s,olx_ad_id=%s WHERE id=%s',
                             (local_status(status),remote,pid))
 
+def retry_review(get_db, publication_id, account_id):
+    if not enabled():
+        raise ValueError('Надсилання OLX ще не активоване в AutoPost.')
+    with closing(get_db()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""SELECT j.publication_id FROM autopost_ai.olx_publish_jobs j
+                       JOIN public.publications b ON b.id=j.publication_id
+                       WHERE j.publication_id=%s AND b.account_id=%s
+                         AND j.state='review' AND b.status='review'
+                         AND j.remote_id IS NULL AND b.olx_ad_id IS NULL
+                       FOR UPDATE OF j,b""", (publication_id, account_id))
+        if cur.fetchone() is None:
+            raise ValueError('Для цього магазину немає завдання, яке можна повторити.')
+        cur.execute("""UPDATE autopost_ai.olx_publish_jobs
+                       SET state='queued',scheduled_at=now(),updated_at=now()
+                       WHERE publication_id=%s""", (publication_id,))
+        cur.execute("UPDATE public.publications SET status='queued' WHERE id=%s", (publication_id,))
+    return run_due(get_db, limit=1, publication_id=publication_id)
+
+
 def run_due(get_db, limit=3, *, publication_id=None):
     if not enabled():
         return []

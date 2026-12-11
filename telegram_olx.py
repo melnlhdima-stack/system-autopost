@@ -385,7 +385,17 @@ def register(app, get_db, analyze, save):
         try:
             with httpx.Client(timeout=12, follow_redirects=False) as client:
                 try:
-                    if raw.startswith('/status '):
+                    if raw.startswith('/retry ') and market == 'olx':
+                        publication_id = status_token.loads(raw.partition(' ')[2])
+                        account_id = publish_queue.positive(os.getenv(f'TELEGRAM_{target.upper()}_ACCOUNT_ID', ''))
+                        outcome = publish_queue.retry_review(get_db, publication_id, account_id)
+                        state = outcome[0]['state'] if outcome else 'queued'
+                        reply = {
+                            'submitted': f'Оголошення №{publication_id} знайдено або передано в OLX.',
+                            'review': f'Оголошення №{publication_id} потребує перевірки в AutoPost.',
+                            'queued': f'Оголошення №{publication_id} поставлено в чергу.',
+                        }[state]
+                    elif raw.startswith('/status '):
                         publication_id = status_token.loads(raw.partition(' ')[2])
                         with closing(get_db()) as conn, conn.cursor() as cur:
                             cur.execute('SELECT status,olx_ad_id FROM public.publications WHERE id=%s', (publication_id,))
