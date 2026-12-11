@@ -1,5 +1,4 @@
 """Build a photo-ready archive on the same instance that serves its covers."""
-from concurrent.futures import ThreadPoolExecutor
 from gzip import open as gzip_open
 from hashlib import sha256
 from pathlib import Path
@@ -51,8 +50,10 @@ def prepare_archive(chunks, build_cover):
             except (ValueError, OSError):
                 return False
 
-        with ThreadPoolExecutor(max_workers=4) as workers:
-            failed = sum(not ok for ok in workers.map(prepare, keys))
+        # Source images can be considerably larger than their final JPEGs.
+        # Process one at a time to bound peak decoding memory.
+        failed_keys = [key for key in keys if not prepare(key)]
+        failed = sum(not prepare(key) for key in failed_keys)
         if failed:
             raise OSError(f'{failed} of {len(keys)} Prom framed photos could not be prepared')
         archive.seek(0)
