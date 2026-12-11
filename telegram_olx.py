@@ -134,6 +134,19 @@ def olx_markup_reply(message):
     return original, uah_amount(value)
 
 
+def supplier_drop_cost(caption):
+    prices = re.findall(
+        r'(?im)^[^\w\n]*дроп[ \t-]*ціна[ \t]*:[ \t]*'
+        r'([0-9][0-9 \t\u00a0]*(?:[.,][0-9]{1,2})?)'
+        r'[ \t]*(?:грн\.?|₴|uah)[^\w\n]*$',
+        caption,
+    )
+    amounts = {uah_amount(price) for price in prices}
+    if len(amounts) > 1:
+        raise ValueError('У дописі кілька дроп-цін. Уточніть закупівельну ціну.')
+    return next(iter(amounts), '')
+
+
 def listing_location(fields):
     city = fields.get('city', '').casefold() or 'київ'
     cities = {'київ': 'KYIV', 'харків': 'KHARKIV'}
@@ -159,10 +172,10 @@ def listing_form(fields, draft, identity, target):
     title = publish_queue.listing_title(draft.get('title') or fields.get('title', ''), limit=140)
     size = fields.get('size') or draft.get('sizes', '')
     condition = fields.get('condition') or draft.get('condition', '')
-    if not all((title, size, condition)):
-        raise ValueError('Укажіть назву, розмір і стан товару.')
+    if not (title and condition):
+        raise ValueError('Укажіть назву і стан товару.')
     description = draft.get('description') or fields.get('description', '')
-    description = '\n'.join(filter(None, (description, f'Розмір: {size}', f'Стан: {condition}')))
+    description = '\n'.join(filter(None, (description, f'Розмір: {size}' if size else '', f'Стан: {condition}')))
     if len(description) < 80:
         raise ValueError('Додайте деталі одягу в полі «Опис» або надішліть фото для розпізнавання.')
     category = fields.get('category_id') or os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
@@ -307,6 +320,12 @@ def register(app, get_db, analyze, save):
                         if markup_reply:
                             fields['markup'] = markup
                             explicit = True
+                            if not fields.get('cost') and not fields.get('retail'):
+                                cost = supplier_drop_cost(product.get('caption') or product.get('text') or '')
+                                if cost:
+                                    fields['cost'] = cost
+                            # A markup reply is the seller's instruction to list this item.
+                            fields.setdefault('available', 'так')
                             if fields.get('retail') and not fields.get('cost'):
                                 raise ValueError('Позначте закупівельну ціну рядком «Закупівля», щоб додати до неї націнку.')
                         if not explicit and os.getenv(f'TELEGRAM_{target.upper()}_AUTO_PUBLISH') != '1':
@@ -316,7 +335,10 @@ def register(app, get_db, analyze, save):
                         if chat.get('type') != 'private' and 'markup' not in fields:
                             raise ValueError('Додайте рядок «Націнка: 250 грн» до цього товару.')
                         if product.get('media_group_id'):
-                            raise ValueError('Надішліть одне фото з підписом. Додаткові фото можна додати HTTPS-посиланнями.')
+                            if not markup_reply:
+                                raise ValueError('Відповідайте «Націнка: 250 грн» на фото альбому з підписом.')
+                            if not product.get('caption'):
+                                raise ValueError('Відповідайте на фото альбому, під яким є опис товару.')
                         photos = product.get('photo') or []
                         screenshot = fields.get('screenshot', '').casefold() == 'так'
                         read_purchase_price = ((screenshot or markup_reply) and 'markup' in fields
@@ -345,7 +367,8 @@ def register(app, get_db, analyze, save):
                                 fields['cost'] = draft.get('purchase_price', '')
                                 if not fields['cost']:
                                     raise ValueError('Закупівельну ціну не визначено. Додайте рядок «Закупівля».')
-                        source = f'telegram:{target}:{chat_id}:{product["message_id"]}'
+                        product_id = product.get('media_group_id') or product['message_id']
+                        source = f'telegram:{target}:{chat_id}:{product_id}'
                         identity = sha256(source.encode()).hexdigest()
                         photos_to_save = [upload] if upload and not screenshot else []
                         if target == 'olx2' and os.getenv('TELEGRAM_OLX2_ACCOUNT_ID') == os.getenv('TELEGRAM_OLX_ACCOUNT_ID'):
