@@ -210,7 +210,7 @@ def lookup(token, external_id):
         raise olx_api.OLXError('External ID mismatch')
     return remote_record(items[0])
 
-def claim(get_db):
+def claim(get_db, publication_id=None):
     with closing(get_db()) as conn, conn, conn.cursor(cursor_factory=RealDictCursor) as cur:
         cur.execute("""SELECT j.publication_id,j.payload,j.external_id,b.account_id,b.olx_ad_id,
             b.status,b.olx_category_id,p.title,p.description,p.images,p.available,p.currency,p.sale_price,
@@ -220,8 +220,9 @@ def claim(get_db):
             JOIN public.products p ON p.id=b.product_id JOIN public.olx_accounts a ON a.id=b.account_id
             JOIN autopost_ai.olx_connections c ON c.account_id=a.id
             WHERE j.state='queued' AND j.scheduled_at<=now() AND b.status='queued'
+            AND (%s::bigint IS NULL OR j.publication_id=%s)
             AND a.active IS TRUE AND a.status='connected' AND c.expires_at>now()+interval '2 minutes'
-            ORDER BY j.scheduled_at,j.publication_id LIMIT 1 FOR UPDATE OF j,b,p,a,c SKIP LOCKED""")
+            ORDER BY j.scheduled_at,j.publication_id LIMIT 1 FOR UPDATE OF j,b,p,a,c SKIP LOCKED""", (publication_id, publication_id))
         row=cur.fetchone()
         if not row:
             return None
@@ -277,7 +278,7 @@ def finish(get_db,pid,record=None):
                 cur.execute('UPDATE public.publications SET status=%s,olx_ad_id=%s WHERE id=%s',
                             (local_status(status),remote,pid))
 
-def run_due(get_db, limit=3):
+def run_due(get_db, limit=3, *, publication_id=None):
     if not enabled():
         return []
     if type(limit) is not int or not 1<=limit<=10:
@@ -286,7 +287,7 @@ def run_due(get_db, limit=3):
     olx_auth.refresh_pending(get_db)
     results=[]
     for _ in range(limit):
-        row=claim(get_db)
+        row=claim(get_db, publication_id)
         if row is None:
             break
         pid=row['publication_id']
