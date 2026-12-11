@@ -1,4 +1,13 @@
-"""Build a photo-ready archive on the same instance that serves its covers."""
+"""Prepare framed photos before making a combined archive available."""
+from io import BytesIO
+import re
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
+
+from PIL import Image
+
+import ai_import
+
 from gzip import open as gzip_open
 from hashlib import sha256
 from pathlib import Path
@@ -59,3 +68,55 @@ def prepare_archive(chunks, build_cover):
         archive.seek(0)
         while chunk := archive.read(256 * 1024):
             yield chunk
+
+
+STORAGE_REVISION = 4
+_STORAGE_PICTURE = re.compile(
+    rb'(<picture>)https://[^/<]+/prom/combined/photos/([.A-Za-z0-9_-]+)\.jpg(</picture>)'
+)
+
+
+def bounded_jpeg(image):
+    limit = 140 * 1024
+    if len(image) <= limit:
+        return image
+    with Image.open(BytesIO(image)) as photo:
+        for size, quality in ((1200, 78), (1024, 74), (900, 70), (720, 65), (512, 60)):
+            photo.thumbnail((size, size), Image.Resampling.LANCZOS)
+            output = BytesIO()
+            photo.save(output, 'JPEG', quality=quality, optimize=True)
+            if output.tell() <= limit:
+                return output.getvalue()
+    raise ValueError('Framed JPEG exceeds the storage budget')
+
+
+def prepare_storage_xml(chunks, build_cover, storage):
+    base, credential = storage
+    urls = {}
+    failed = set()
+
+    def replace(match):
+        key = match[2].decode('ascii')
+        if key not in urls and key not in failed:
+            digest = sha256(key.encode()).hexdigest()
+            path = f'prom-frames/v{STORAGE_REVISION}/{digest}.jpg'
+            url = f'{base}/storage/v1/object/public/{ai_import.BUCKET}/{path}'
+            try:
+                try:
+                    with urlopen(Request(url, method='HEAD'), timeout=7) as response:
+                        if response.headers.get_content_type() != 'image/jpeg':
+                            raise ValueError('Stored frame is not a JPEG')
+                except HTTPError as error:
+                    if error.code not in (400, 404):
+                        raise
+                    ai_import.store_image(base, credential, path, bounded_jpeg(build_cover(key)))
+                urls[key] = url.encode('ascii')
+            except (OSError, ValueError, ai_import.ImportErrorMessage):
+                failed.add(key)
+        return match[1] + urls[key] + match[3] if key in urls else match[0]
+
+    # The feed generator emits complete offers in each XML chunk.
+    for chunk in chunks:
+        yield _STORAGE_PICTURE.sub(replace, chunk)
+    if failed:
+        raise OSError(f'{len(failed)} of {len(urls) + len(failed)} Prom framed photos could not be prepared')
