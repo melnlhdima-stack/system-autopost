@@ -385,6 +385,7 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
     yield header + b'<offers>'
     chunk = bytearray()
     frame = settings.get('photo_frame', 'off')
+    missing_cover_urls = settings.get('missing_cover_urls', {})
     skipped_prices = 0
     season_filter = settings.get('cool_seasons_only')
     limit = settings.get('offer_limit')
@@ -424,8 +425,15 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
                      (parent.text or '') if parent is not None else '',
                      seller_style=settings.get('content_style') == 'seller',
                      alternate=settings.get('content_style') == 'alternate')
+        pictures = offer.findall('picture')
+        fallback = missing_cover_urls.get(offer.get('id'))
+        if fallback and not any((picture.text or '').strip() for picture in pictures):
+            for picture in pictures:
+                offer.remove(picture)
+            picture = XML.SubElement(offer, 'picture')
+            picture.text = fallback
+            pictures = [picture]
         if cover_url and frame != 'off':
-            pictures = offer.findall('picture')
             if settings.get('frame_all_photos') is not True:
                 pictures = pictures[:1]
             for picture in pictures:
