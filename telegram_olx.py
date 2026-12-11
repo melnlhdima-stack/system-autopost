@@ -126,18 +126,23 @@ def remember_product(get_db, message):
                if key in message}
     product['chat'] = {'id': message['chat']['id']}
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
-        cur.execute("""INSERT INTO autopost_ai.telegram_olx_product_context(chat_id,message_id,product)
-                       VALUES (%s,%s,%s) ON CONFLICT(chat_id) DO UPDATE
-                       SET message_id=excluded.message_id, product=excluded.product, saved_at=now()
-                       WHERE telegram_olx_product_context.message_id < excluded.message_id""",
+        cur.execute("""DELETE FROM autopost_ai.telegram_olx_batch_context
+                       WHERE chat_id=%s AND saved_at <= now()-interval '7 days'""",
+                    (message['chat']['id'],))
+        cur.execute("""INSERT INTO autopost_ai.telegram_olx_batch_context(chat_id,message_id,product)
+                       VALUES (%s,%s,%s) ON CONFLICT DO NOTHING""",
                     (message['chat']['id'], message['message_id'], Json(product)))
 
 
-def last_product(get_db, message):
+def last_product(get_db, message, album_id=None):
     with closing(get_db()) as conn, conn.cursor() as cur:
-        cur.execute("""SELECT product FROM autopost_ai.telegram_olx_product_context
-                       WHERE chat_id=%s AND message_id<%s AND saved_at>now()-interval '30 minutes'""",
-                    (message['chat']['id'], message['message_id']))
+        cur.execute("""SELECT product FROM autopost_ai.telegram_olx_batch_context
+                       WHERE chat_id=%s AND message_id<%s
+                       AND ((%s::text IS NULL AND saved_at>now()-interval '30 minutes')
+                            OR (%s::text IS NOT NULL AND product->>'media_group_id'=%s
+                                AND saved_at>now()-interval '7 days'))
+                       ORDER BY message_id DESC LIMIT 1""",
+                    (message['chat']['id'], message['message_id'], album_id, album_id, album_id))
         row = cur.fetchone()
     return row[0] if row else None
 
@@ -153,7 +158,7 @@ def olx_markup_reply(message, get_db=None):
         if not isinstance(original, dict):
             original = last_product(get_db, message)
         elif original.get('media_group_id') and not original.get('caption'):
-            saved = last_product(get_db, message)
+            saved = last_product(get_db, message, original['media_group_id'])
             if saved and saved.get('media_group_id') == original['media_group_id']:
                 original = saved
     if not isinstance(original, dict):
@@ -168,10 +173,12 @@ def olx_markup_reply(message, get_db=None):
 
 
 def supplier_drop_cost(caption):
+    # For a complete outfit, ignore the separate prices for its pieces.
+    caption = re.split(r'(?im)^[^\w\n]*ціни\s+якщо\s+купляти\s+окремо\b', caption, maxsplit=1)[0]
     prices = re.findall(
-        r'(?im)^[^\w\n]*дроп[ \t-]*ціна[ \t]*:[ \t]*'
+        r'(?im)^[^\w\n]*дроп(?:[ \t-]*ціна)?[ \t]*:[ \t]*'
         r'([0-9][0-9 \t\u00a0]*(?:[.,][0-9]{1,2})?)'
-        r'[ \t]*(?:грн\.?|₴|uah)[^\w\n]*$',
+        r'[ \t]*(?:грн\.?|₴|uah)?[^\w\n]*$',
         caption,
     )
     amounts = {uah_amount(price) for price in prices}
@@ -181,24 +188,32 @@ def supplier_drop_cost(caption):
 
 
 def supplier_listing_fields(caption):
-    lines = [line.strip() for line in caption.splitlines() if line.strip()]
-    if len(lines) < 2 or not re.fullmatch(
-        r'[^\w]*новий сезон(?:[ \t]+[0-9/–-]+)?[^\w]*', lines[0], re.IGNORECASE
-    ):
+    lines = [re.sub(r'^[^\w]+|[^\w)]+$', '', line.strip()) for line in caption.splitlines()]
+    product_type = None
+    for index, line in enumerate(lines):
+        match = re.fullmatch(r'(шапка|джинси|(?:спортивний )?костюм)\s+([^:]{2,125})', line, re.IGNORECASE)
+        if match:
+            title = line
+            kind = match[1].casefold()
+            product_type = 'JEANS' if kind == 'джинси' else 'SUITS' if kind.endswith('костюм') else 'HATS'
+            break
+    if product_type is None:
         return {}
-    title = lines[1]
-    if not title[0].isalpha() or ':' in title or len(title) > 140:
-        return {}
-    details = [
-        line for line in lines[2:]
-        if line.partition(':')[0].strip().casefold()
-        in {'артикул', 'колір', 'кольори', 'виробник', 'матеріал', 'склад'}
-        and line.partition(':')[2].strip()
-    ]
-    if not details:
-        return {}
+    details = []
+    size = ''
+    for line in lines[index + 1:]:
+        if re.match(r'(?i)^ціни\s+якщо\s+купляти\s+окремо\b', line):
+            break
+        label, separator, value = line.partition(':')
+        if separator and label.strip().casefold() in {'артикул', 'колір', 'кольори', 'виробник', 'матеріал', 'склад'}:
+            details.append(line)
+        elif match := re.fullmatch(r'розміри?\b[: \t]+([a-zа-яіїє0-9, /–-]{1,60})', line, re.IGNORECASE):
+            size = match[1].strip()
+        elif match := re.fullmatch(r'арт(?:икул)?[. ]+([a-z0-9-]{2,40})', line, re.IGNORECASE):
+            details.append(f'Артикул: {match[1]}')
     description = '\n'.join([title, *details, 'Напишіть, щоб уточнити деталі та наявність потрібного варіанта.'])
-    return {'title': title, 'description': description, 'condition': 'новий'}
+    return {'title': title, 'description': description, 'condition': 'новий',
+            'sizes': size, 'supplier_product_type': product_type}
 
 
 def listing_location(fields):
@@ -240,7 +255,14 @@ def listing_form(fields, draft, identity, target):
     description = '\n'.join(filter(None, (description, f'Розмір: {size}' if size else '', f'Стан: {condition}')))
     if len(description) < 80:
         raise ValueError('Додайте деталі одягу в полі «Опис» або надішліть фото для розпізнавання.')
-    category = fields.get('category_id') or os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
+    product_type = draft.get('supplier_product_type')
+    category = fields.get('category_id')
+    if not category and product_type in ('SUITS', 'JEANS'):
+        category = os.getenv(f'TELEGRAM_{target.upper()}_{product_type}_CATEGORY_ID', '')
+        if not category:
+            raise ValueError('Для цього типу товару потрібен ID категорії OLX.')
+    if not category:
+        category = os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
     try:
         publish_queue.positive(category)
     except ValueError:
