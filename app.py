@@ -606,13 +606,20 @@ def prom_combined_xml(token, archive=False):
         cover_path = url_for('prom_combined_cover', key='PHOTO_KEY', _external=True, _scheme='https')
 
         prebuild = False
+        cover_storage = None
 
         def cover_url(source, frame):
             if frame in prom_photo_frames.FRAMES and frame != 'off' and len(source) <= 2048:
                 if source.startswith('https://'):
-                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame, prom_prebuilt_covers.READY_REVISION
-                                                                     if prebuild else prom_photo_frames.RENDER_REVISION]))
+                    return cover_path.replace('PHOTO_KEY', serializer.dumps([source, frame, cover_revision()]))
             return source
+
+        def cover_revision():
+            if cover_storage:
+                return prom_prebuilt_covers.STORAGE_REVISION
+            if prebuild:
+                return prom_prebuilt_covers.READY_REVISION
+            return prom_photo_frames.RENDER_REVISION
 
         def read_xml():
             return prom_combined_feed.read_feed(
@@ -625,12 +632,21 @@ def prom_combined_xml(token, archive=False):
             if row is None:
                 abort(404)
             if row[0].get('prepared_archive'):
-                revision = sha256(json.dumps([row[0], prom_photo_frames.RENDER_REVISION], sort_keys=True).encode()).hexdigest()[:24]
-
                 prebuild = row[0].get('prebuild_covers') is True
+                if prebuild:
+                    try:
+                        cover_storage = ai_import.storage_settings()
+                    except ai_import.ImportErrorMessage:
+                        pass
+                revision = sha256(json.dumps([row[0], cover_revision()], sort_keys=True).encode()).hexdigest()[:24]
 
                 def archive_chunks():
-                    chunks = prom_combined_feed.gzip_chunks(read_xml(), level=1)
+                    xml = read_xml()
+                    if cover_storage:
+                        xml = prom_prebuilt_covers.prepare_storage_xml(xml, build_combined_cover, cover_storage)
+                        yield from prom_combined_feed.gzip_chunks(xml, level=1)
+                        return
+                    chunks = prom_combined_feed.gzip_chunks(xml, level=1)
                     if prebuild:
                         yield from prom_prebuilt_covers.prepare_archive(chunks, build_combined_cover)
                     else:
