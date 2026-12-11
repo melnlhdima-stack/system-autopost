@@ -180,6 +180,27 @@ def supplier_drop_cost(caption):
     return next(iter(amounts), '')
 
 
+def supplier_listing_fields(caption):
+    lines = [line.strip() for line in caption.splitlines() if line.strip()]
+    if len(lines) < 2 or not re.fullmatch(
+        r'[^\w]*новий сезон(?:[ \t]+[0-9/–-]+)?[^\w]*', lines[0], re.IGNORECASE
+    ):
+        return {}
+    title = lines[1]
+    if not title[0].isalpha() or ':' in title or len(title) > 140:
+        return {}
+    details = [
+        line for line in lines[2:]
+        if line.partition(':')[0].strip().casefold()
+        in {'артикул', 'колір', 'кольори', 'виробник', 'матеріал', 'склад'}
+        and line.partition(':')[2].strip()
+    ]
+    if not details:
+        return {}
+    description = '\n'.join([title, *details, 'Напишіть, щоб уточнити деталі та наявність потрібного варіанта.'])
+    return {'title': title, 'description': description, 'condition': 'новий'}
+
+
 def listing_location(fields):
     city = fields.get('city', '').casefold() or 'київ'
     cities = {'київ': 'KYIV', 'харків': 'KHARKIV'}
@@ -392,7 +413,15 @@ def register(app, get_db, analyze, save):
                             raise ValueError('Додайте чисте фото товару або поле «Фото» з HTTPS-посиланням.')
                         upload = get_photo(client, token, photos) if photos else None
                         draft = {}
-                        if upload:
+                        if upload and market == 'olx' and not screenshot and not read_purchase_price:
+                            caption = product.get('caption', '')
+                            if markup_reply and supplier_drop_cost(caption):
+                                supplier_fields = supplier_listing_fields(caption)
+                                if supplier_fields:
+                                    draft = {**supplier_fields, 'title': fields.get('title') or supplier_fields['title']}
+                            if not draft and fields.get('title') and fields.get('condition') and len(fields.get('description', '')) >= 80:
+                                draft = {key: fields[key] for key in ('title', 'description', 'condition')}
+                        if upload and not draft:
                             image = ai_import.normalized_image(upload)
                             upload.stream.seek(0)
                             options = {'telegram_market': market, 'telegram_product_text': '\n'.join(
