@@ -6,6 +6,7 @@ import hmac
 from io import BytesIO
 import os
 import re
+from unicodedata import normalize
 from secrets import compare_digest, token_hex
 
 from flask import Blueprint, abort, render_template, request, session
@@ -144,12 +145,17 @@ def last_product(get_db, message):
 def olx_markup_reply(message, get_db=None):
     original = message.get('reply_to_message')
     text = (message.get('text') or '').strip()
-    label, separator, value = text.partition(':')
+    label, separator, value = normalize('NFKC', text).partition(':')
     if not separator or label.strip().casefold() != 'націнка':
         return None
     markup = uah_amount(value)
-    if not isinstance(original, dict) and get_db is not None:
-        original = last_product(get_db, message)
+    if get_db is not None:
+        if not isinstance(original, dict):
+            original = last_product(get_db, message)
+        elif original.get('media_group_id') and not original.get('caption'):
+            saved = last_product(get_db, message)
+            if saved and saved.get('media_group_id') == original['media_group_id']:
+                original = saved
     if not isinstance(original, dict):
         raise ValueError('Спочатку перешліть допис із фото та підписом у цю групу, потім вкажіть націнку.')
     current_chat = (message.get('chat') or {}).get('id')
@@ -338,6 +344,8 @@ def register(app, get_db, analyze, save):
                             reply += f' ID оголошення OLX: {row[1]}.'
                     elif raw in ('/start', '/help'):
                         reply = HELP
+                    elif market == 'olx' and message.get('media_group_id') and not message.get('caption'):
+                        return '', 204
                     elif (market == 'olx' and chat.get('type') != 'private' and message.get('photo')
                           and message.get('caption') and not message['caption'].lstrip().startswith('/publish')):
                         remember_product(get_db, message)
