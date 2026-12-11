@@ -75,7 +75,7 @@ def olx_configured():
 
 @app.before_request
 def protect_application():
-    if request.path == '/health' or request.endpoint in ('telegram_olx.receive', 'prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_combined_cover', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
+    if request.path == '/health' or request.endpoint in ('telegram_olx.receive', 'prom_supplier_feed', 'prom_combined_xml', 'prom_combined_archive', 'prom_combined_stock_archive', 'prom_combined_cover', 'prom_supplier_cover', 'rozetka_feed', 'kasta.feed', 'epicentr.feed', 'epicentr.stock_feed'):
         return None
     if not ADMIN_USERNAME or not ADMIN_PASSWORD:
         return Response('Admin credentials are not configured.', status=503)
