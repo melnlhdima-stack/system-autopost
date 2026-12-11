@@ -13,7 +13,7 @@ from openpyxl import load_workbook
 
 import prom_combined_feed as combined
 
-_FIELDS = {'vendorCode', 'name', 'name_ua', 'price', 'currencyId', 'categoryId'}
+_FIELDS = {'vendorCode', 'name', 'name_ua', 'description', 'description_ua', 'price', 'currencyId', 'categoryId'}
 
 
 def supplier_rows(file, host):
@@ -64,6 +64,12 @@ def build(sources, catalog, previous, download):
                 for element in list(offer):
                     if element.tag not in _FIELDS:
                         offer.remove(element)
+                description = offer.find('description')
+                if description is None:
+                    description = XML.SubElement(offer, 'description')
+                if not (description.text or '').strip():
+                    description.text = (offer.findtext('description_ua') or offer.findtext('name')
+                                        or offer.findtext('name_ua'))
                 offers[offer.get('id')] = offer
         categories.update((row.get('id'), row) for row in rows)
 
