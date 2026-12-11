@@ -12,6 +12,7 @@ from flask import Blueprint, abort, render_template, request, session
 import httpx
 from itsdangerous import BadSignature, URLSafeSerializer
 import psycopg2
+from psycopg2.extras import Json
 from werkzeug.datastructures import FileStorage
 
 import ai_import
@@ -119,19 +120,45 @@ def response_data(result):
     return data
 
 
-def olx_markup_reply(message):
+def remember_product(get_db, message):
+    product = {key: message[key] for key in ('message_id', 'caption', 'photo', 'media_group_id')
+               if key in message}
+    product['chat'] = {'id': message['chat']['id']}
+    with closing(get_db()) as conn, conn, conn.cursor() as cur:
+        cur.execute("""INSERT INTO autopost_ai.telegram_olx_product_context(chat_id,message_id,product)
+                       VALUES (%s,%s,%s) ON CONFLICT(chat_id) DO UPDATE
+                       SET message_id=excluded.message_id, product=excluded.product, saved_at=now()
+                       WHERE telegram_olx_product_context.message_id < excluded.message_id""",
+                    (message['chat']['id'], message['message_id'], Json(product)))
+
+
+def last_product(get_db, message):
+    with closing(get_db()) as conn, conn.cursor() as cur:
+        cur.execute("""SELECT product FROM autopost_ai.telegram_olx_product_context
+                       WHERE chat_id=%s AND message_id<%s AND saved_at>now()-interval '30 minutes'""",
+                    (message['chat']['id'], message['message_id']))
+        row = cur.fetchone()
+    return row[0] if row else None
+
+
+def olx_markup_reply(message, get_db=None):
     original = message.get('reply_to_message')
     text = (message.get('text') or '').strip()
     label, separator, value = text.partition(':')
-    if not isinstance(original, dict) or not separator or label.strip().casefold() != 'націнка':
+    if not separator or label.strip().casefold() != 'націнка':
         return None
+    markup = uah_amount(value)
+    if not isinstance(original, dict) and get_db is not None:
+        original = last_product(get_db, message)
+    if not isinstance(original, dict):
+        raise ValueError('Спочатку перешліть допис із фото та підписом у цю групу, потім вкажіть націнку.')
     current_chat = (message.get('chat') or {}).get('id')
     original_chat = (original.get('chat') or {}).get('id')
     if not current_chat or current_chat != original_chat or not original.get('message_id'):
         raise ValueError('Відповідайте на допис товару в цій самій групі.')
     if not original.get('photo') and not original.get('caption') and not original.get('text'):
         raise ValueError('У дописі товару потрібні фото або опис.')
-    return original, uah_amount(value)
+    return original, markup
 
 
 def supplier_drop_cost(caption):
@@ -311,9 +338,13 @@ def register(app, get_db, analyze, save):
                             reply += f' ID оголошення OLX: {row[1]}.'
                     elif raw in ('/start', '/help'):
                         reply = HELP
+                    elif (market == 'olx' and chat.get('type') != 'private' and message.get('photo')
+                          and message.get('caption') and not message['caption'].lstrip().startswith('/publish')):
+                        remember_product(get_db, message)
+                        reply = 'Товар отримано. Відповідайте на цей допис або одразу надішліть «Націнка: 390 грн».'
                     else:
                         product = message
-                        markup_reply = olx_markup_reply(message) if market == 'olx' else None
+                        markup_reply = olx_markup_reply(message, get_db) if market == 'olx' else None
                         if markup_reply:
                             product, markup = markup_reply
                         fields, explicit = fields_from_message(product)
