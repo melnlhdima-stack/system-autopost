@@ -219,11 +219,19 @@ def listing_location(fields):
     return {'city_id': city_id, 'district_id': district_id}
 
 
+def normalize_listing_case(value):
+    # Keep mixed-case names and alphanumeric model codes from the source.
+    return re.sub(r'https?://\S+|\b[^\W\d_]{2,}\b', lambda match: (
+        match[0].capitalize() if match[0].isupper() else match[0]
+    ), value)
+
+
 def listing_form(fields, draft, identity, target):
     price, wholesale = price_fields(fields)
     if fields.get('available', '').casefold() not in ('так', 'yes', 'в наявності'):
         raise ValueError('Підтвердьте залишок рядком «Наявність: так».')
-    title = publish_queue.listing_title(draft.get('title') or fields.get('title', ''), limit=140)
+    raw_title = draft.get('title') or fields.get('title', '')
+    title = publish_queue.listing_title(normalize_listing_case(raw_title), limit=140)
     size = fields.get('size') or draft.get('sizes', '')
     condition = fields.get('condition') or draft.get('condition', '')
     if not (title and condition):
@@ -247,7 +255,8 @@ def listing_form(fields, draft, identity, target):
     return {
         **draft, 'confirm': 'yes', 'olx_batch': 'yes',
         'analysis_token': olx_screenshots.analysis_token(identity),
-        'title': title, 'description': description, 'available': 'yes', 'sizes': size, 'quantity': '1',
+        'title': title, 'description': normalize_listing_case(description),
+        'available': 'yes', 'sizes': size, 'quantity': '1',
         'brand': fields.get('brand') or draft.get('brand', ''),
         'condition': condition,
         'olx_attributes': os.getenv('TELEGRAM_OLX_ATTRIBUTES', '[]'),
