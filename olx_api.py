@@ -50,6 +50,8 @@ def advert_error_detail(response, payload):
     if not isinstance(error, dict):
         error = body
     fields = set()
+    attribute_codes = {attr['code'] for attr in payload.get('attributes', [])
+                       if isinstance(attr, dict) and isinstance(attr.get('code'), str)}
     for key in ('validation', 'errors', 'details', 'violations'):
         items = error.get(key)
         if isinstance(items, dict):
@@ -63,9 +65,21 @@ def advert_error_detail(response, payload):
                             root = re.split(r'[.\[]', field, maxsplit=1)[0]
                             if root in payload:
                                 fields.add(root)
+                            elif field.startswith('params.') and field[7:] in attribute_codes:
+                                fields.add(field)
     code = error.get('code')
     allowed_codes = ('validation_error', 'invalid_request', 'invalid_data', 'bad_request', 'validation_failed')
     parts = [code] if code in allowed_codes else []
+    documented_details = {
+        'Image error: Remote file not exists': 'OLX could not fetch an image',
+        'Image error: Image limit exceeded': 'OLX image limit exceeded',
+        'Invalid owner in token': 'OLX token has no advert owner',
+        "Category with given ID doesn't exists": 'OLX category does not exist',
+        'Partner is not allowed to use external URL': 'OLX rejected external URL',
+    }
+    detail = error.get('detail')
+    if isinstance(detail, str) and detail in documented_details:
+        parts.append(documented_details[detail])
     if fields:
         parts.append('fields: ' + ', '.join(sorted(fields)))
     return ' (' + '; '.join(parts) + ')' if parts else ''
