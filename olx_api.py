@@ -155,7 +155,7 @@ ATTRIBUTE_NAMES = {
     'сезон': ('season',),
     'матеріал': ('material', 'материал'),
     'модель': ('model',),
-    'стан': ('condition',), 'стать': ('gender', 'для кого'),
+    'стан': ('condition', 'state'), 'стать': ('gender', 'для кого'),
     'крій': ('fit', 'фасон'), 'застібка': ('closure', 'тип застібки'),
     'візерунок': ('pattern', 'принт'), 'країна виробництва': ('country', 'країна-виробник'),
     'підкладка': ('lining',), 'утеплювач': ('insulation', 'наповнювач'),
@@ -174,6 +174,12 @@ def matching_catalog_option(definition, facts):
         if label in (canonical, *aliases) or code_name in aliases:
             names.update((canonical, *aliases))
     candidates = {facts[name] for name in names if isinstance(facts.get(name), str) and facts[name]}
+    if names.intersection(('стан', 'condition', 'state')):
+        condition_values = {
+            'новий': 'new', 'нова': 'new', 'нове': 'new', 'нові': 'new',
+            'вживаний': 'used', 'вживана': 'used', 'вживане': 'used', 'вживані': 'used',
+        }
+        candidates.update(condition_values.get(value.strip().casefold(), value) for value in tuple(candidates))
     matches = set()
     for option in options:
         if not isinstance(option, dict) or not isinstance(option.get('code'), str):
@@ -220,7 +226,7 @@ def validate_category(token, payload, catalog_facts=None):
                 inferred.append(attr)
         if attr is None:
             if v.get('required') is True:
-                raise OLXError('Required category attribute missing')
+                raise OLXError(f'Required category attribute missing: {code}' if re.fullmatch(r'[A-Za-z0-9_-]{1,64}', code) else 'Required category attribute missing')
             continue
         values = attr.get('values') if 'values' in attr else [attr.get('value')]
         if not values or any(x is None or x=='' for x in values):
