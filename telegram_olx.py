@@ -38,6 +38,15 @@ LABELS = {
     'ціна': 'retail', 'закупівля': 'cost', 'націнка': 'markup', 'наявність': 'available',
     'категорія': 'category_id', 'фото': 'photo_urls', 'скриншот': 'screenshot',
 }
+SUPPLIER_CLOTHING = {
+    'шапка': ('HATS', 'Шапка'),
+    'джинси': ('JEANS', 'Джинси'),
+    'джинсы': ('JEANS', 'Джинси'),
+    'костюм': ('SUITS', 'Костюм'),
+    'спортивний костюм': ('SUITS', 'Спортивний костюм'),
+    'куртка': ('JACKETS', 'Куртка'),
+}
+SUPPLIER_CATEGORIES = {'SUITS': '2756', 'JEANS': '2823', 'JACKETS': '2821'}
 
 
 def fields_from_message(message):
@@ -149,14 +158,14 @@ def last_product(get_db, message, album_id=None):
 
 def olx_markup_reply(message, get_db=None, *, photo_reply_markup=''):
     original = message.get('reply_to_message')
-    text = (message.get('text') or '').strip()
-    label, separator, value = normalize('NFKC', text).partition(':')
+    first_line = (message.get('text') or '').strip().partition('\n')[0]
+    markup_line = re.fullmatch(r'націнка(?:\s*:\s*|\s+)(.+)', normalize('NFKC', first_line), re.IGNORECASE)
     photo_reply = (photo_reply_markup and isinstance(original, dict) and message.get('photo')
                    and not message.get('caption') and not message.get('media_group_id'))
     if photo_reply:
         markup = uah_amount(photo_reply_markup)
-    elif separator and label.strip().casefold() == 'націнка':
-        markup = uah_amount(value)
+    elif markup_line:
+        markup = uah_amount(markup_line[1])
     else:
         return None
     if get_db is not None:
@@ -185,7 +194,7 @@ def supplier_drop_cost(caption):
     # For a complete outfit, ignore the separate prices for its pieces.
     caption = re.split(r'(?im)^[^\w\n]*ціни\s+якщо\s+купляти\s+окремо\b', caption, maxsplit=1)[0]
     prices = re.findall(
-        r'(?im)^[^\w\n]*дроп(?:[ \t-]*ціна)?[ \t]*:[ \t]*'
+        r'(?im)^[^\w\n]*дроп(?:[. \t-]*ціна)?[ \t]*:[ \t]*'
         r'([0-9][0-9 \t\u00a0]*(?:[.,][0-9]{1,2})?)'
         r'[ \t]*(?:грн\.?|₴|uah)?[^\w\n]*$',
         caption,
@@ -200,11 +209,14 @@ def supplier_listing_fields(caption):
     lines = [re.sub(r'^[^\w]+|[^\w)]+$', '', line.strip()) for line in caption.splitlines()]
     product_type = None
     for index, line in enumerate(lines):
-        match = re.fullmatch(r'(шапка|джинси|(?:спортивний )?костюм)\s+([^:]{2,125})', line, re.IGNORECASE)
-        if match:
-            title = line
-            kind = match[1].casefold()
-            product_type = 'JEANS' if kind == 'джинси' else 'SUITS' if kind.endswith('костюм') else 'HATS'
+        match = re.fullmatch(r'([\w]+(?:[ \t]+костюм)?)\s+([^:]{2,125})', line, re.IGNORECASE)
+        if match and (clothing := SUPPLIER_CLOTHING.get(match[1].casefold())):
+            product_type, label = clothing
+            model = re.sub(r'\bфлис\b', 'на флісі', match[2], flags=re.IGNORECASE)
+            title = f'{label} {model}'
+            if len(title) < 16:
+                adjective = 'Чоловіча' if product_type == 'JACKETS' else 'Чоловічі' if product_type == 'JEANS' else 'Чоловічий'
+                title = f'{adjective} {title[0].lower()}{title[1:]}'
             break
     if product_type is None:
         return {}
@@ -266,8 +278,8 @@ def listing_form(fields, draft, identity, target):
         raise ValueError('Додайте деталі одягу в полі «Опис» або надішліть фото для розпізнавання.')
     product_type = draft.get('supplier_product_type')
     category = fields.get('category_id')
-    if not category and product_type in ('SUITS', 'JEANS'):
-        default_category = {'SUITS': '2756', 'JEANS': '2823'}[product_type]
+    if not category and product_type in SUPPLIER_CATEGORIES:
+        default_category = SUPPLIER_CATEGORIES[product_type]
         category = os.getenv(f'TELEGRAM_{target.upper()}_{product_type}_CATEGORY_ID') or default_category
     if not category:
         category = os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
@@ -431,7 +443,14 @@ def register(app, get_db, analyze, save):
                         if markup_reply:
                             product, markup = markup_reply
                         fields, explicit = fields_from_message(product)
+                        reply_fields = {}
                         if markup_reply:
+                            reply_details = message.get('text', '').partition('\n')[2]
+                            if reply_details:
+                                reply_fields, _ = fields_from_message({'text': reply_details})
+                                fields.update({key: reply_fields[key]
+                                               for key in ('title', 'description', 'brand', 'category_id')
+                                               if reply_fields.get(key)})
                             fields['markup'] = markup
                             explicit = True
                             if not fields.get('cost') and not fields.get('retail'):
@@ -473,6 +492,8 @@ def register(app, get_db, analyze, save):
                                 supplier_fields = supplier_listing_fields(caption)
                                 if supplier_fields:
                                     draft = {**supplier_fields, 'title': fields.get('title') or supplier_fields['title']}
+                                    if reply_fields.get('description'):
+                                        draft['description'] = reply_fields['description']
                             if not draft and fields.get('title') and fields.get('condition') and len(fields.get('description', '')) >= 80:
                                 draft = {key: fields[key] for key in ('title', 'description', 'condition')}
                         if upload and not draft:

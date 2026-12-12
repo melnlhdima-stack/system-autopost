@@ -67,3 +67,21 @@ class PhotoReplyTests(unittest.TestCase):
         self.assertIsNone(telegram_olx.olx_markup_reply(self.message))
         with self.assertRaisesRegex(ValueError, 'цій самій групі'):
             telegram_olx.olx_markup_reply({**self.message, 'chat': {'id': -100124}}, photo_reply_markup='340')
+
+    def test_luxemandrop_caption_and_markup_without_colon(self):
+        caption = 'Куртка 223zkur\nАртикул: 223zkur\n💵 Дроп. ціна: 5600 грн\n👗 Розміри: m, l, xl, xxl, 3хл'
+        original = {**self.original, 'caption': caption}
+        message = {**self.message, 'photo': [], 'text': 'націнка 1190\nНазва: Чоловіча куртка',
+                   'reply_to_message': original}
+        self.assertEqual(telegram_olx.olx_markup_reply(message), (original, '1190'))
+        self.assertEqual(telegram_olx.supplier_drop_cost(caption), '5600')
+        fields = telegram_olx.supplier_listing_fields(caption)
+        self.assertEqual(fields['title'], 'Чоловіча куртка 223zkur')
+        self.assertEqual(fields['sizes'], 'm, l, xl, xxl, 3хл')
+        self.assertEqual(fields['supplier_product_type'], 'JACKETS')
+        self.assertIn('Артикул: 223zkur', fields['description'])
+
+    def test_luxemandrop_jeans_caption_is_normalized(self):
+        fields = telegram_olx.supplier_listing_fields('Джинсы 185dj флис\nАртикул: 185dj\nДроп. ціна: 2800 грн')
+        self.assertEqual(fields['title'], 'Джинси 185dj на флісі')
+        self.assertEqual(fields['supplier_product_type'], 'JEANS')
