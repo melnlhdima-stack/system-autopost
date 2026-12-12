@@ -147,13 +147,18 @@ def last_product(get_db, message, album_id=None):
     return row[0] if row else None
 
 
-def olx_markup_reply(message, get_db=None):
+def olx_markup_reply(message, get_db=None, *, photo_reply_markup=''):
     original = message.get('reply_to_message')
     text = (message.get('text') or '').strip()
     label, separator, value = normalize('NFKC', text).partition(':')
-    if not separator or label.strip().casefold() != 'націнка':
+    photo_reply = (photo_reply_markup and isinstance(original, dict) and message.get('photo')
+                   and not message.get('caption') and not message.get('media_group_id'))
+    if photo_reply:
+        markup = uah_amount(photo_reply_markup)
+    elif separator and label.strip().casefold() == 'націнка':
+        markup = uah_amount(value)
+    else:
         return None
-    markup = uah_amount(value)
     if get_db is not None:
         if not isinstance(original, dict):
             original = last_product(get_db, message)
@@ -167,6 +172,10 @@ def olx_markup_reply(message, get_db=None):
     original_chat = (original.get('chat') or {}).get('id')
     if not current_chat or current_chat != original_chat or not original.get('message_id'):
         raise ValueError('Відповідайте на допис товару в цій самій групі.')
+    if photo_reply:
+        if not (original.get('caption') or original.get('text')):
+            raise ValueError('Надішліть фото у відповідь на повідомлення з описом товару.')
+        original = {**original, 'photo': message['photo']}
     if not original.get('photo') and not original.get('caption') and not original.get('text'):
         raise ValueError('У дописі товару потрібні фото або опис.')
     return original, markup
@@ -258,7 +267,7 @@ def listing_form(fields, draft, identity, target):
     product_type = draft.get('supplier_product_type')
     category = fields.get('category_id')
     if not category and product_type in ('SUITS', 'JEANS'):
-        default_category = {'SUITS': '2756', 'JEANS': '2741'}[product_type]
+        default_category = {'SUITS': '2756', 'JEANS': '2823'}[product_type]
         category = os.getenv(f'TELEGRAM_{target.upper()}_{product_type}_CATEGORY_ID') or default_category
     if not category:
         category = os.getenv(f'TELEGRAM_{target.upper()}_CATEGORY_ID', '')
@@ -413,7 +422,12 @@ def register(app, get_db, analyze, save):
                         reply = 'Товар отримано. Відповідайте на цей допис або одразу надішліть «Націнка: 390 грн».'
                     else:
                         product = message
-                        markup_reply = olx_markup_reply(message, get_db) if market == 'olx' else None
+                        markup_reply = None
+                        if market == 'olx':
+                            photo_reply_markup = ''
+                            if target == 'olx' and chat.get('type') != 'private':
+                                photo_reply_markup = os.getenv('TELEGRAM_OLX_PHOTO_REPLY_MARKUP_UAH', '')
+                            markup_reply = olx_markup_reply(message, get_db, photo_reply_markup=photo_reply_markup)
                         if markup_reply:
                             product, markup = markup_reply
                         fields, explicit = fields_from_message(product)
@@ -454,7 +468,7 @@ def register(app, get_db, analyze, save):
                         upload = get_photo(client, token, photos) if photos else None
                         draft = {}
                         if upload and market == 'olx' and not screenshot and not read_purchase_price:
-                            caption = product.get('caption', '')
+                            caption = product.get('caption') or product.get('text') or ''
                             if markup_reply and supplier_drop_cost(caption):
                                 supplier_fields = supplier_listing_fields(caption)
                                 if supplier_fields:
