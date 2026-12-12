@@ -583,6 +583,11 @@ def prom_combined_settings():
                            csrf=session['csrf'], photo_frames=prom_photo_frames.FRAMES)
 
 
+def download_combined_stock_source(url, destination):
+    return download_feed(url, destination=destination, max_bytes=128 * 1024 * 1024,
+                         timeout=45, user_agent='Mozilla/5.0')
+
+
 @app.get('/prom/combined/stock/<token>.xml.gz')
 def prom_combined_stock_archive(token):
     from defusedxml.common import DefusedXmlException
@@ -591,12 +596,8 @@ def prom_combined_stock_archive(token):
     if not re.fullmatch(r'[A-Za-z0-9_-]{43}', token):
         abort(404)
 
-    def fetch(url, destination):
-        return download_feed(url, destination=destination, max_bytes=128 * 1024 * 1024,
-                             timeout=45, user_agent='Mozilla/5.0')
-
     try:
-        payload = prom_combined_stock.get(get_db, token, fetch)
+        payload = prom_combined_stock.get(get_db, token, download_combined_stock_source)
     except (OSError, ValueError, psycopg2.Error, HTTPException, ParseError, DefusedXmlException) as error:
         app.logger.warning('Prom stock refresh failed: %s', type(error).__name__)
         return Response('Не вдалося оновити залишки.', status=503, headers={'Retry-After': '60'})

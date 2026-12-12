@@ -117,6 +117,8 @@ def merge_to_file(sources, previous, offers, *, reserve_ids=None, normalized=Fal
     category_ids = set()
     offer_ids = set()
     for source, data in enumerate(sources, 1):
+        if data is None:
+            continue
         if normalized:
             category_rows = []
             entries = offer_rows(data, category_rows)
@@ -212,6 +214,8 @@ def select_reserve(feeds, target):
     primary = 0
     reserve = []
     for source, feed in enumerate(feeds, 1):
+        if feed is None:
+            continue
         for offer in offer_rows(feed):
             identifier = offer.get('id')
             if offer.get('_reserve'):
@@ -238,6 +242,7 @@ def read_feed(get_db, download, token, *, stream=False, download_to_file=None, c
             return None
         sources, snapshot, fresh, settings = row
         mixed = settings.get('mixed_catalog')
+        excluded = set(settings.get('excluded_sources', ()))
         if snapshot is not None and fresh:
             if mixed:
                 return apply_compressed_snapshot(bytes(snapshot), settings, stream=stream, cover_url=cover_url)
@@ -245,7 +250,10 @@ def read_feed(get_db, download, token, *, stream=False, download_to_file=None, c
         if mixed:
             with ExitStack() as stack:
                 feeds = []
-                for url in sources:
+                for number, url in enumerate(sources, 1):
+                    if number in excluded:
+                        feeds.append(None)
+                        continue
                     hostname = urlsplit(url).hostname
                     rule = settings.get('source_selection', {}).get(hostname, {})
                     normalized = stack.enter_context(TemporaryFile())
@@ -271,7 +279,9 @@ def read_feed(get_db, download, token, *, stream=False, download_to_file=None, c
                 compressed = packed.getvalue()
         else:
             with ThreadPoolExecutor(max_workers=min(MAX_SOURCES, len(sources))) as pool:
-                feeds = list(pool.map(download, sources))
+                feeds = list(pool.map(
+                    lambda source: None if source[0] in excluded else download(source[1]),
+                    enumerate(sources, 1)))
             payload = merge(feeds, unpack_snapshot(snapshot))
             compressed = compress(payload, compresslevel=1)
         cur.execute("""UPDATE autopost_ai.prom_combined_feeds SET payload=%s, refreshed_at=clock_timestamp()
@@ -356,6 +366,7 @@ def is_cool_season(offer, categories):
 def iter_listing_xml(payload, settings, *, cover_url=None):
     selected = set(settings.get('categories', ()))
     filter_categories = 'categories' in settings
+    excluded = {str(source) for source in settings.get('excluded_sources', ())}
     if hasattr(payload, 'read'):
         prefix = bytearray()
         while b'<offers>' not in prefix:
@@ -369,6 +380,10 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
     root = SafeXML.fromstring(start + b'<offers /></shop></yml_catalog>')
     categories = root.find('./shop/categories')
     by_id = {category.get('id'): category for category in categories}
+    if excluded:
+        for category in list(categories):
+            if source_number(category.get('id')) in excluded:
+                categories.remove(category)
     if filter_categories:
         required = set(selected)
         for identifier in selected:
@@ -394,6 +409,8 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
         if limit is not None and exported >= limit:
             break
         identifier = offer.findtext('categoryId')
+        if excluded and source_number(offer.get('id')) in excluded:
+            continue
         if settings.get('mixed_catalog') and offer.get('available') != 'true':
             continue
         if filter_categories and identifier not in selected:
