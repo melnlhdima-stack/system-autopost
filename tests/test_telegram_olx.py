@@ -2,7 +2,7 @@ import unittest
 from decimal import Decimal
 from unittest.mock import Mock, patch
 
-from flask import Flask, jsonify
+from flask import Blueprint, Flask, jsonify
 
 import telegram_olx
 
@@ -24,7 +24,8 @@ class PhotoReplyTests(unittest.TestCase):
         app.secret_key = 'local-test'
         analyze = Mock(side_effect=AssertionError('Unnecessary image analysis'))
         save = Mock(side_effect=lambda *_: jsonify(publication_id=75))
-        telegram_olx.register(app, Mock(), analyze, save)
+        with patch.object(telegram_olx, 'bp', Blueprint('telegram_olx', __name__)):
+            telegram_olx.register(app, Mock(), analyze, save)
         env = {
             'TELEGRAM_OLX_BOT_TOKEN': '123:test',
             'TELEGRAM_OLX_WEBHOOK_SECRET': 'telegram-test',
