@@ -38,6 +38,39 @@ def authorization_url(client_id, redirect_uri, state):
     return AUTH_URL + '?' + urlencode(dict(client_id=client_id, response_type='code',
         state=state, scope=SCOPE, redirect_uri=callback_uri(redirect_uri)))
 
+def advert_error_detail(response, payload):
+    """Report only known request field names, never values or API messages."""
+    try:
+        body = json.loads(response.read(16_384))
+    except (ValueError, UnicodeError, OSError):
+        return ''
+    if not isinstance(body, dict):
+        return ''
+    error = body.get('error')
+    if not isinstance(error, dict):
+        error = body
+    fields = set()
+    for key in ('validation', 'errors', 'details', 'violations'):
+        items = error.get(key)
+        if isinstance(items, dict):
+            fields.update(items.keys() & payload.keys())
+        elif isinstance(items, list):
+            for item in items:
+                if isinstance(item, dict):
+                    for field_key in ('field', 'path', 'property', 'propertyPath'):
+                        field = item.get(field_key)
+                        if isinstance(field, str):
+                            root = re.split(r'[.\[]', field, maxsplit=1)[0]
+                            if root in payload:
+                                fields.add(root)
+    code = error.get('code')
+    allowed_codes = ('validation_error', 'invalid_request', 'invalid_data', 'bad_request', 'validation_failed')
+    parts = [code] if code in allowed_codes else []
+    if fields:
+        parts.append('fields: ' + ', '.join(sorted(fields)))
+    return ' (' + '; '.join(parts) + ')' if parts else ''
+
+
 def request_json(url, method='GET', payload=None, token=None):
     if urlsplit(url).netloc != 'www.olx.ua' or urlsplit(url).scheme != 'https':
         raise ValueError('Unexpected OLX API origin')
@@ -61,8 +94,14 @@ def request_json(url, method='GET', payload=None, token=None):
         return json.loads(data)
     except HTTPError as exc:
         code = exc.code
-        exc.close()
-        raise OLXError(f'OLX HTTP {code}') from None
+        try:
+            detail = advert_error_detail(exc, payload) if (
+                code == 400 and method == 'POST' and url == BASE + '/api/partner/adverts'
+                and isinstance(payload, dict)
+            ) else ''
+        finally:
+            exc.close()
+        raise OLXError(f'OLX HTTP {code}{detail}') from None
     except (URLError, OSError, ValueError):
         raise OLXError('OLX connection or response failed') from None
 
