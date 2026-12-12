@@ -30,8 +30,10 @@ class PromCombinedStockTest(unittest.TestCase):
             destination.write(b'<shop><items><item id="1" available="true"/></items></shop>')
             destination.seek(0)
 
-        out = build(['https://ybox.invalid', 'https://source.invalid'], old, old, download, excluded=[1])
+        out = build(['https://ybox.invalid', 'https://source.invalid'], old, old, download,
+                    excluded=[1], store_name='УкрТоргПром')
         root = fromstring(gzip.decompress(out))
+        self.assertEqual(root.findtext('./shop/name'), 'УкрТоргПром')
         rows = root.findall('./shop/offers/offer')
         self.assertEqual(requested, ['https://source.invalid'])
         self.assertEqual([(row.get('id'), row.get('available'), row.findtext('quantity_in_stock'))

@@ -378,6 +378,14 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
     else:
         start = payload.split(b'<offers>', 1)[0]
     root = SafeXML.fromstring(start + b'<offers /></shop></yml_catalog>')
+    if store_name := settings.get('store_name'):
+        shop = root.find('shop')
+        for index, tag in enumerate(('name', 'company')):
+            node = shop.find(tag)
+            if node is None:
+                node = XML.Element(tag)
+                shop.insert(index, node)
+            node.text = store_name
     categories = root.find('./shop/categories')
     by_id = {category.get('id'): category for category in categories}
     if excluded:
@@ -400,6 +408,10 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
     yield header + b'<offers>'
     chunk = bytearray()
     frame = settings.get('photo_frame', 'off')
+    price_increase = Decimal(settings.get('retail_price_increase', '0'))
+    if not price_increase.is_finite() or price_increase < 0:
+        raise ValueError('Invalid retail price increase')
+    content_style = settings.get('content_style')
     missing_cover_urls = settings.get('missing_cover_urls', {})
     skipped_prices = 0
     season_filter = settings.get('cool_seasons_only')
@@ -432,6 +444,9 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
                           'rules': {'tier_mode': 'fixed_net', 'tiers': tiers}}
                 purchase = Decimal(offer.attrib.pop('_purchase_price', str(cost))) if pricing else cost
                 price.text = str(adjusted_price({'purchase_price': purchase, 'sale_price': cost}, config))
+            if price_increase:
+                retail = Decimal(price.text) if tiers else cost
+                price.text = format(retail + price_increase, '.2f')
             offer.attrib.pop('_purchase_price', None)
         except InvalidOperation:
             skipped_prices += 1
@@ -440,8 +455,8 @@ def iter_listing_xml(payload, settings, *, cover_url=None):
         parent = by_id.get(category.get('parentId')) if category is not None else None
         enrich_offer(offer, (category.text or '') if category is not None else '',
                      (parent.text or '') if parent is not None else '',
-                     seller_style=settings.get('content_style') == 'seller',
-                     alternate=settings.get('content_style') == 'alternate')
+                     seller_style=content_style == 'seller', alternate=content_style == 'alternate',
+                     storefront=content_style == 'storefront')
         pictures = offer.findall('picture')
         fallback = missing_cover_urls.get(offer.get('id'))
         if fallback and not any((picture.text or '').strip() for picture in pictures):
