@@ -4,6 +4,7 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 from gzip import GzipFile, compress
 from io import BytesIO
+import logging
 from tempfile import TemporaryFile
 from urllib.parse import urlsplit
 from xml.etree import ElementTree as XML
@@ -13,6 +14,9 @@ from openpyxl import load_workbook
 
 import prom_combined_feed as combined
 
+logger = logging.getLogger(__name__)
+
+_REFRESH_WINDOW = "date_bin(interval '4 hours', now(), timestamptz '2000-01-01 00:00:00+00')"
 _FIELDS = {'vendorCode', 'name', 'name_ua', 'description', 'description_ua', 'price', 'currencyId', 'categoryId'}
 
 
@@ -52,7 +56,8 @@ def stock_value(available, quantity):
     raise ValueError('Unknown supplier stock status')
 
 
-def build(sources, catalog, previous, download):
+def build(sources, catalog, previous, download, *, excluded=()):
+    excluded = {str(source) for source in excluded}
     offers = {}
     categories = {}
     for payload in (previous, catalog):
@@ -61,6 +66,8 @@ def build(sources, catalog, previous, download):
         rows = []
         with GzipFile(fileobj=BytesIO(payload)) as xml:
             for offer in combined.offer_rows(xml, rows):
+                if combined.source_number(offer.get('id')) in excluded:
+                    continue
                 for element in list(offer):
                     if element.tag not in _FIELDS:
                         offer.remove(element)
@@ -71,7 +78,8 @@ def build(sources, catalog, previous, download):
                     description.text = (offer.findtext('description_ua') or offer.findtext('name')
                                         or offer.findtext('name_ua'))
                 offers[offer.get('id')] = offer
-        categories.update((row.get('id'), row) for row in rows)
+        categories.update((row.get('id'), row) for row in rows
+                          if combined.source_number(row.get('id')) not in excluded)
 
     for source, url in enumerate(sources, 1):
         known = {key for key in offers if key.startswith(combined.source_prefix(source))}
@@ -101,15 +109,17 @@ def build(sources, catalog, previous, download):
 
 def get(get_db, token, download):
     with closing(get_db()) as conn, conn, conn.cursor() as cur:
-        cur.execute("""SELECT feed.sources, feed.payload, stock.payload,
-                              stock.refreshed_at > now() - interval '10 minutes'
+        cur.execute(f"""SELECT feed.sources, feed.payload, stock.payload, feed.settings,
+                               CASE WHEN feed.settings->'stock_refresh_hours' = '4'::jsonb
+                                    THEN stock.refreshed_at >= {_REFRESH_WINDOW}
+                                    ELSE stock.refreshed_at > now() - interval '10 minutes' END
                        FROM autopost_ai.prom_combined_feeds feed
                        LEFT JOIN autopost_ai.prom_combined_stock stock USING (token)
                        WHERE token=%s""", (token,))
         row = cur.fetchone()
         if row is None:
             return None
-        sources, catalog, previous, fresh = row
+        sources, catalog, previous, settings, fresh = row
         if fresh:
             return bytes(previous)
         if catalog is None:
@@ -117,8 +127,29 @@ def get(get_db, token, download):
         cur.execute("SELECT pg_try_advisory_xact_lock(hashtext('prom-stock:' || %s))", (token,))
         if not cur.fetchone()[0]:
             raise ValueError('Prom stock refresh is already running')
-        data = build(sources, bytes(catalog), bytes(previous) if previous else None, download)
+        data = build(sources, bytes(catalog), bytes(previous) if previous else None, download,
+                     excluded=settings.get('excluded_sources', ()))
         cur.execute("""INSERT INTO autopost_ai.prom_combined_stock(token,payload,refreshed_at)
                        VALUES (%s,%s,clock_timestamp()) ON CONFLICT (token) DO UPDATE
                        SET payload=excluded.payload, refreshed_at=excluded.refreshed_at""", (token, data))
         return data
+
+
+def run_due(get_db, download):
+    with closing(get_db()) as conn, conn.cursor() as cur:
+        cur.execute(f"""SELECT feed.token FROM autopost_ai.prom_combined_feeds feed
+                        LEFT JOIN autopost_ai.prom_combined_stock stock USING (token)
+                        WHERE feed.settings->'stock_refresh_hours' = '4'::jsonb
+                          AND (stock.refreshed_at IS NULL OR stock.refreshed_at < {_REFRESH_WINDOW})
+                        ORDER BY feed.token""")
+        tokens = [row[0] for row in cur.fetchall()]
+    results = []
+    for token in tokens:
+        try:
+            get(get_db, token, download)
+        except Exception as error:
+            logger.warning('Scheduled Prom combined stock refresh failed: %s', type(error).__name__)
+            results.append({'status': 'error'})
+        else:
+            results.append({'status': 'success'})
+    return results

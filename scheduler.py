@@ -3,11 +3,12 @@ import json
 import os
 from contextlib import closing
 import logging
-from app import get_db, download_supplier_feed, parse_feed
+from app import get_db, download_supplier_feed, parse_feed, download_combined_stock_source
 import supplier_sync
 import publish_queue
 import olx_maintenance
 import prom_supplier_feeds
+import prom_combined_stock
 import prom_store_jobs
 import prom_bulk_discounts
 import store_removal
@@ -32,6 +33,7 @@ def run_cycle(factory=get_db, download=download_supplier_feed, parse=parse_feed)
                 return {'status':'busy'}
         results = {'status':'success'}
         tasks = (
+            ('prom_combined_stock',lambda:prom_combined_stock.run_due(factory,download_combined_stock_source)),
             ('suppliers',lambda:supplier_sync.run_due(factory,download,parse)),
             ('publications',lambda:publish_queue.run_due(factory,limit=10)),
             ('maintenance',lambda:olx_maintenance.run_due(factory)),
