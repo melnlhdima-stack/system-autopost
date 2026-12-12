@@ -56,7 +56,7 @@ def stock_value(available, quantity):
     raise ValueError('Unknown supplier stock status')
 
 
-def build(sources, catalog, previous, download, *, excluded=()):
+def build(sources, catalog, previous, download, *, excluded=(), store_name='System AutoPost'):
     excluded = {str(source) for source in excluded}
     offers = {}
     categories = {}
@@ -99,8 +99,8 @@ def build(sources, catalog, previous, download, *, excluded=()):
 
     root = XML.Element('yml_catalog', date=datetime.now(ZoneInfo('Europe/Kyiv')).strftime('%Y-%m-%d %H:%M'))
     shop = XML.SubElement(root, 'shop')
-    XML.SubElement(shop, 'name').text = 'System AutoPost'
-    XML.SubElement(shop, 'company').text = 'System AutoPost'
+    XML.SubElement(shop, 'name').text = store_name
+    XML.SubElement(shop, 'company').text = store_name
     XML.SubElement(XML.SubElement(shop, 'currencies'), 'currency', id='UAH', rate='1')
     XML.SubElement(shop, 'categories').extend(categories.values())
     XML.SubElement(shop, 'offers').extend(offers.values())
@@ -128,7 +128,8 @@ def get(get_db, token, download):
         if not cur.fetchone()[0]:
             raise ValueError('Prom stock refresh is already running')
         data = build(sources, bytes(catalog), bytes(previous) if previous else None, download,
-                     excluded=settings.get('excluded_sources', ()))
+                     excluded=settings.get('excluded_sources', ()),
+                     store_name=settings.get('store_name') or 'System AutoPost')
         cur.execute("""INSERT INTO autopost_ai.prom_combined_stock(token,payload,refreshed_at)
                        VALUES (%s,%s,clock_timestamp()) ON CONFLICT (token) DO UPDATE
                        SET payload=excluded.payload, refreshed_at=excluded.refreshed_at""", (token, data))
