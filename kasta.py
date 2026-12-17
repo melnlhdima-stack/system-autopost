@@ -9,6 +9,8 @@ import json
 import os
 import re
 import secrets
+from urllib.error import HTTPError, URLError
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 from xml.etree.ElementTree import Element, SubElement, tostring
 from zoneinfo import ZoneInfo
 
@@ -17,10 +19,15 @@ from openai import AsyncOpenAI
 from psycopg2.extras import RealDictCursor
 
 import marketplace_pricing
-from prom_store_api import cipher
+from prom_store_api import cipher, token_for
 from operations import positive_id
 from prom_import_builder import save_cache
 from rozetka import clean, picture_url
+
+class NoKastaRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
 
 PRODUCTS = """
     SELECT p.id,p.external_id,p.sku,p.title,p.brand,p.description,p.category,p.attributes,
@@ -254,6 +261,30 @@ def register(app, get_db):
             flash('Сховище API-токенів не налаштовано.', 'error')
         else:
             flash('API-токен Kasta збережено.', 'ok')
+        return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
+
+    @bp.post('/kasta/api-check')
+    def check_api():
+        with closing(get_db()) as conn, conn.cursor() as cur:
+            cur.execute('SELECT encrypted_token FROM autopost_ai.kasta_api_credentials WHERE id=1')
+            credential = cur.fetchone()
+        if not credential:
+            flash('Спочатку збережіть API-токен Kasta.', 'error')
+            return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
+
+        try:
+            token = token_for(credential[0])
+            check = Request('https://hub.kasta.ua/api/products/list',
+                            headers={'Authorization': token, 'Accept': 'application/json'})
+            opener = build_opener(NoKastaRedirect)
+            with opener.open(check, timeout=12) as response:
+                if response.headers.get_content_type() != 'application/json':
+                    raise ValueError('Неочікувана відповідь Kasta API.')
+            flash('Kasta API підключено. Доступ до списку товарів підтверджено.', 'ok')
+        except HTTPError as exc:
+            flash(f'Kasta API повернув HTTP {exc.code}. Перевірте права токена.', 'error')
+        except (URLError, TimeoutError, ValueError):
+            flash('Не вдалося підтвердити доступ до Kasta API.', 'error')
         return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
 
     @bp.get('/kasta/feeds/<token>.xml')
