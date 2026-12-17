@@ -339,7 +339,7 @@ def register(app, get_db):
             return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
         output = StringIO()
         writer = csv.writer(output, delimiter=';')
-        writer.writerow(['SKU', 'Залишок у фіді', 'Залишок постачальника в Kasta', 'Результат'])
+        writer.writerow(['SKU', 'Залишок у фіді', 'Залишок постачальника в Kasta', 'Результат', 'Статус Kasta'])
         for sku, quantity in stock.items():
             matches = catalog.get(sku, [])
             actual = matches[0].get('supplier_stock') if len(matches) == 1 else None
@@ -352,7 +352,10 @@ def register(app, get_db):
                 actual = None
             else:
                 result = 'Збігається' if actual == quantity else 'Розбіжність'
-            writer.writerow([sku, quantity, actual, result])
+            status = matches[0].get('status') if len(matches) == 1 else None
+            if not isinstance(status, str) or not re.fullmatch(r'[A-Za-z_]{1,50}', status):
+                status = ''
+            writer.writerow([sku, quantity, actual, result, status])
         return Response('\ufeff' + output.getvalue(), mimetype='text/csv',
                         headers={'Content-Disposition': 'attachment; filename="kasta-R3X91-stock.csv"'})
 
