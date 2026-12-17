@@ -2,6 +2,15 @@
 {% for category,message in get_flashed_messages(with_categories=true) %}
 <p class="{{ 'status' if category=='ok' else 'error' }}">{{ message }}</p>
 {% endfor %}
+<section class="card" id="kasta-api">
+<h2>Інтеграція з API Kasta</h2>
+<p>{{ 'Токен збережено' if api_connection else 'Токен ще не додано' }}.</p>
+<form method="post" action="{{ url_for('kasta.save_api_settings') }}">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<label>API-токен Kasta<input type="password" name="api_token" autocomplete="new-password" maxlength="4096" required></label>
+<p><button>{{ 'Замінити токен' if api_connection else 'Зберегти токен' }}</button></p>
+</form>
+</section>
 <div class="card">
 <form method="get">
 <label>Постачальник<select name="supplier_id" required>
