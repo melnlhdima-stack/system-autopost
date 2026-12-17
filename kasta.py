@@ -17,6 +17,7 @@ from openai import AsyncOpenAI
 from psycopg2.extras import RealDictCursor
 
 import marketplace_pricing
+from prom_store_api import cipher
 from operations import positive_id
 from prom_import_builder import save_cache
 from rozetka import clean, picture_url
@@ -228,11 +229,32 @@ def register(app, get_db):
                     WHERE s.active AND s.source_type IN ('xml','yml') AND s.feed_url IS NOT NULL
                     ORDER BY s.name,s.id""")
                 suppliers = cur.fetchall()
+                cur.execute('SELECT updated_at FROM autopost_ai.kasta_api_credentials WHERE id=1')
+                api_connection = cur.fetchone()
                 supplier = next((row for row in suppliers if row['id'] == sid), None)
         except ValueError as exc:
             flash(str(exc), 'error')
             return redirect(url_for('.workspace'), code=303)
-        return render_template('index.html', page='kasta', suppliers=suppliers, supplier=supplier, csrf=session['csrf'])
+        return render_template('index.html', page='kasta', suppliers=suppliers, supplier=supplier,
+                               api_connection=api_connection, csrf=session['csrf'])
+
+    @bp.post('/kasta/api-settings')
+    def save_api_settings():
+        token = request.form.get('api_token', '').strip()
+        if not token or len(token) > 4096 or any(c.isspace() for c in token):
+            flash('Введіть дійсний API-токен Kasta без пробілів.', 'error')
+            return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
+        try:
+            encrypted = cipher().encrypt(token.encode())
+            with closing(get_db()) as conn, conn, conn.cursor() as cur:
+                cur.execute("""INSERT INTO autopost_ai.kasta_api_credentials (id, encrypted_token)
+                    VALUES (1,%s) ON CONFLICT (id) DO UPDATE
+                    SET encrypted_token=EXCLUDED.encrypted_token, updated_at=now()""", (encrypted,))
+        except ValueError:
+            flash('Сховище API-токенів не налаштовано.', 'error')
+        else:
+            flash('API-токен Kasta збережено.', 'ok')
+        return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
 
     @bp.get('/kasta/feeds/<token>.xml')
     def feed(token):
