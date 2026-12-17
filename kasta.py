@@ -1,9 +1,12 @@
 """Kasta HUB supplier XML, generated from confirmed content and stock."""
 import asyncio
 from contextlib import closing
+import csv
+from io import StringIO
 from datetime import datetime
 from hashlib import sha256
 from itertools import islice
+from time import monotonic
 from html.parser import HTMLParser
 import json
 import os
@@ -11,7 +14,7 @@ import re
 import secrets
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
-from xml.etree.ElementTree import Element, SubElement, tostring
+from xml.etree.ElementTree import Element, SubElement, fromstring, tostring
 from zoneinfo import ZoneInfo
 
 from flask import Blueprint, Response, abort, flash, redirect, render_template, request, session, url_for
@@ -286,6 +289,72 @@ def register(app, get_db):
         except (URLError, TimeoutError, ValueError):
             flash('Не вдалося підтвердити доступ до Kasta API.', 'error')
         return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
+
+    @bp.post('/kasta/stock-reconciliation')
+    def stock_reconciliation():
+        with closing(get_db()) as conn, conn.cursor() as cur:
+            cur.execute('SELECT encrypted_token FROM autopost_ai.kasta_api_credentials WHERE id=1')
+            credential = cur.fetchone()
+        feed_url = os.getenv('KASTA_R3X91_FEED_URL')
+        if not credential or not feed_url:
+            flash('Для звірки R3X91 потрібні збережений токен і адреса фіда.', 'error')
+            return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
+        try:
+            token = token_for(credential[0])
+            opener = build_opener(NoKastaRedirect)
+            with opener.open(feed_url, timeout=25) as response:
+                payload = response.read(24_000_001)
+                if len(payload) > 24_000_000:
+                    raise ValueError('Фід завеликий для звірки.')
+            offers = fromstring(payload).findall('./shop/offers/offer')
+            if not offers:
+                raise ValueError('Фід не містить пропозицій.')
+            stock = {f"rzid_{offer.attrib['id']}": int(offer.findtext('stock_quantity')) for offer in offers}
+            if len(stock) != len(offers):
+                raise ValueError('Фід містить повторювані ID.')
+            catalog = {}
+            cursor = ''
+            seen = set()
+            deadline = monotonic() + 65
+            while cursor not in seen and monotonic() < deadline:
+                seen.add(cursor)
+                url = 'https://hub.kasta.ua/api/products/list' + (f'?cursor={cursor}' if cursor else '')
+                req = Request(url, headers={'Authorization': token, 'Accept': 'application/json'})
+                with opener.open(req, timeout=10) as response:
+                    page = json.load(response)
+                for item in page['items']:
+                    sku = item.get('unique_sku_id')
+                    if sku in stock:
+                        catalog.setdefault(sku, []).append(item)
+                cursor = page['cursor']
+                if cursor is None:
+                    break
+                if not re.fullmatch(r'[0-9a-zA-Z_-]{1,80}', str(cursor)):
+                    raise ValueError('Некоректний курсор Kasta.')
+            if cursor is not None:
+                raise ValueError('Каталог Kasta не вдалося прочитати повністю.')
+        except Exception as error:
+            app.logger.warning('Kasta stock reconciliation failed: %s', type(error).__name__)
+            flash('Звірка R3X91 не завершилась. Спробуйте ще раз.', 'error')
+            return redirect(url_for('.workspace', _anchor='kasta-api'), code=303)
+        output = StringIO()
+        writer = csv.writer(output, delimiter=';')
+        writer.writerow(['SKU', 'Залишок у фіді', 'Залишок постачальника в Kasta', 'Результат'])
+        for sku, quantity in stock.items():
+            matches = catalog.get(sku, [])
+            actual = matches[0].get('supplier_stock') if len(matches) == 1 else None
+            if not matches:
+                result = 'SKU не знайдено'
+            elif len(matches) > 1:
+                result = 'Кілька збігів'
+            elif not isinstance(actual, int):
+                result = 'Немає даних про залишок'
+                actual = None
+            else:
+                result = 'Збігається' if actual == quantity else 'Розбіжність'
+            writer.writerow([sku, quantity, actual, result])
+        return Response('\ufeff' + output.getvalue(), mimetype='text/csv',
+                        headers={'Content-Disposition': 'attachment; filename="kasta-R3X91-stock.csv"'})
 
     @bp.get('/kasta/feeds/<token>.xml')
     def feed(token):
