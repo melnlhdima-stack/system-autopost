@@ -8,6 +8,10 @@ import os
 import re
 import secrets
 from urllib.parse import urlencode
+from urllib.error import HTTPError, URLError
+from base64 import b64encode
+import socket
+import time
 from uuid import UUID
 
 from flask import Blueprint, abort, jsonify, request, send_from_directory, session
@@ -16,11 +20,11 @@ import prom_store_api as prom
 import crm_order_tools as ordertools
 import prom_sales_agent as prom_chat
 import olx_auth
-from marketplace_sales_api import OLX, rozetka_account
+from marketplace_sales_api import OLX, Rozetka, rozetka_account
 
 bp = Blueprint('crm_workspace', __name__)
 ASSETS = Path(__file__).resolve().parent / 'crm_ui'
-LIMIT = 50
+LIMIT = 20
 
 def checked_list(data, *keys):
     if isinstance(data, list):
@@ -110,9 +114,51 @@ def prom_token(factory, account):
     if not row: raise ValueError('Store inactive')
     return prom.token_for(row[0])
 
-def shop_id():
-    v=os.getenv('ROZETKA_SALES_SHOP_ID','')
-    return int(v) if re.fullmatch(r'[1-9][0-9]{0,17}',v) else 0
+def rz_configs():
+    configs=[]
+    seen=set()
+    for slot,suffix in [(1,''),(2,'_2')]:
+        prefix='ROZETKA_SALES_'
+        sid=os.getenv(prefix+'SHOP_ID'+suffix,'').strip()
+        ident=int(sid) if re.fullmatch(r'[1-9][0-9]{0,17}',sid) else 0
+        token=os.getenv(prefix+'API_TOKEN'+suffix,'').strip()
+        username=os.getenv(prefix+'USERNAME'+suffix,'').strip()
+        password=os.getenv(prefix+'PASSWORD'+suffix,'')
+        ready=bool(ident and (token or (username and password)) and ident not in seen)
+        if ident:seen.add(ident)
+        configs.append(dict(slot=slot,id=ident if ready else -slot,shop_id=ident,ready=ready,token=token,username=username,password=password))
+    return configs
+
+def rz_client(account):
+    config=next((c for c in rz_configs() if c['ready'] and c['shop_id']==account),None)
+    if not config:raise ValueError('ROZETKA account not configured')
+    if config['slot']==1:return rozetka_account()
+    token=config['token']
+    if not token:
+        result=Rozetka('',account).api('/sites',{'username':config['username'],'password':b64encode(config['password'].encode()).decode()})
+        market=result.get('market') if isinstance(result,dict) else None
+        if not isinstance(market,dict) or str(market.get('id'))!=str(account):raise ValueError('ROZETKA identity mismatch')
+        token=result.get('access_token','')
+    if not isinstance(token,str) or not re.fullmatch(r'[!-~]{1,4096}',token):raise ValueError('Invalid ROZETKA token')
+    return Rozetka(token,account)
+
+def connection_error(e):
+    if isinstance(e,HTTPError):
+        code=e.code
+        if code in (401,403):message='API відхилив доступ (HTTP %d). Перевірте термін дії токена та права на замовлення/чати.'%code
+        elif code==429:message='API обмежив частоту запитів (HTTP 429). Повторіть пізніше.'
+        elif code>=500:message='Маркетплейс тимчасово недоступний (HTTP %d).'%code
+        else:message='API повернув HTTP %d. Перевірте налаштування.'%code
+        return message,code
+    if isinstance(e,(TimeoutError,socket.timeout,URLError)):return 'Тайм-аут або мережевий збій. Повторіть перевірку.',None
+    if isinstance(e,ValueError) and str(e) in ('OLX account needs authorization','Store inactive','ROZETKA account not configured'):
+        return 'Потрібна повторна авторизація або активне підключення магазину.',None
+    return 'API не підтвердив відповідь. Перевірте права або повторіть пізніше.',None
+
+def prom_orders_read(token,params):
+    # Smaller pages avoid oversized payloads and reduce pressure on marketplace APIs.
+    # An authorization error must never be retried with guessed credentials.
+    return prom.call(token,'/orders/list?'+urlencode(params))
 
 def check_room(channel, value):
     if channel=='olx':return str(UUID(value))
@@ -154,12 +200,12 @@ def register(app, factory):
     def accounts():
         try:
             with closing(factory()) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute('SELECT id,name,is_active,connection_status FROM autopost_ai.stores ORDER BY name,id')
-                data=[{'channel':'prom','id':r['id'],'name':r['name'],'active':r['is_active'],'state':r['connection_status'] or 'Перевірка потрібна'} for r in cur.fetchall()]
-                cur.execute('SELECT id,name,active,status FROM public.olx_accounts ORDER BY name,id')
-                data.extend({'channel':'olx','id':r['id'],'name':r['name'],'active':r['active'],'state':r['status']} for r in cur.fetchall())
-            sid=shop_id()
-            data.append({'channel':'rozetka','id':sid,'name':'ROZETKA','active':bool(sid and (os.getenv('ROZETKA_SALES_API_TOKEN') or (os.getenv('ROZETKA_SALES_USERNAME') and os.getenv('ROZETKA_SALES_PASSWORD')))), 'state':'Налаштування API' if not sid else 'Перевірка потрібна'})
+                cur.execute('SELECT id,name,is_active,connection_status,prom_api_token IS NOT NULL AS has_token FROM autopost_ai.stores ORDER BY name,id')
+                data=[{'channel':'prom','id':r['id'],'name':r['name'],'active':bool(r['is_active'] and r['has_token']),'state':('Токен збережено, перевірте доступ' if r['has_token'] else 'Потрібен API-токен')} for r in cur.fetchall()]
+                cur.execute('SELECT a.id,a.name,a.active,a.status,c.expires_at FROM public.olx_accounts a LEFT JOIN autopost_ai.olx_connections c ON c.account_id=a.id ORDER BY a.name,a.id')
+                data.extend({'channel':'olx','id':r['id'],'name':r['name'],'active':r['active'],'state':('Потрібне оновлення OAuth' if r['status']=='connected' and r['expires_at'] and r['expires_at']<=datetime.now(timezone.utc) else ('Повторно авторизуйте OLX' if r['status']=='reauth_required' else r['status']))} for r in cur.fetchall())
+            for cfg in rz_configs():
+                data.append({'channel':'rozetka','id':cfg['id'],'name':'ROZETKA '+str(cfg['slot']), 'active':cfg['ready'],'state':'Потрібна перевірка API' if cfg['ready'] else 'Потрібні дані API'})
             try:
                 with closing(factory()) as conn,conn.cursor() as cur:
                     cur.execute('SELECT EXISTS(SELECT 1 FROM autopost_ai.kasta_api_credentials WHERE id=1)')
@@ -176,13 +222,42 @@ def register(app, factory):
         def wrapped(channel,account,*args,**kwargs):
             if channel not in ('prom','olx','rozetka','epicentr','kasta') or account<=0:return jsonify(error='Неприпустимий магазин'),400
             if channel in ('epicentr','kasta') and account!=1:return jsonify(error='Неприпустимий магазин'),400
-            if channel=='rozetka' and account!=shop_id():return jsonify(error='ROZETKA не налаштовано'),400
+            if channel=='rozetka' and not any(c['ready'] and c['shop_id']==account for c in rz_configs()):return jsonify(error='ROZETKA не налаштовано'),400
             try:return f(channel,account,*args,**kwargs)
             except Exception as e:
                 # Never expose upstream bodies, tokens, or customer data in errors/logs.
-                app.logger.warning('CRM %s %s: %s',channel,f.__name__,type(e).__name__)
-                return jsonify(error='Не вдалося отримати підтверджену відповідь. Перевірте права API або повторіть пізніше.'),502
+                message,code=connection_error(e)
+                app.logger.warning('CRM %s account=%s %s: %s HTTP=%s',channel,account,f.__name__,type(e).__name__,code)
+                return jsonify(error=message,upstream_status=code),502
         return wrapped
+
+    @bp.post('/crm/api/<channel>/<int:account>/check')
+    @api_guard
+    def check_connection(channel,account):
+        def run(fn):
+            try:
+                fn()
+                return {'ok':True,'message':'Доступ підтверджено'}
+            except Exception as e:
+                message,code=connection_error(e)
+                app.logger.warning('CRM check channel=%s account=%s HTTP=%s %s',channel,account,code,type(e).__name__)
+                return {'ok':False,'message':message,'http':code}
+        if channel=='prom':
+            token=prom_token(factory,account)
+            orders=run(lambda:checked_list(prom_orders_read(token,{'limit':1}),'orders'))
+            chats=run(lambda:checked_list(prom_chat.chat(token,'rooms?limit=1&sort=desc&project=promua'),'rooms'))
+        elif channel=='olx':
+            chats=run(lambda:checked_list(olx_client(factory,account).api('/threads?limit=1&offset=0')))
+            orders={'ok':None,'message':'Нативні замовлення OLX Доставка не підключені'}
+        elif channel=='rozetka':
+            api=rz_client(account)
+            orders=run(lambda:checked_list(api.api('/orders/search?page=1&sort=-id'),'orders','items'))
+            chats=run(lambda:rz_threads(api,'orders'))
+        else:
+            orders=run(lambda:ordertools.marketplace_orders(channel,factory,''))
+            chats={'ok':None,'message':'API клієнтських чатів не підтверджено'}
+        app.logger.info('CRM check %s account=%s orders=%s chats=%s',channel,account,orders['ok'],chats['ok'])
+        return jsonify(orders=orders,chats=chats,checked_at=datetime.now(timezone.utc).isoformat())
 
     @bp.get('/crm/api/<channel>/<int:account>/orders')
     @api_guard
@@ -192,12 +267,12 @@ def register(app, factory):
             params={'limit':LIMIT}
             cursor=request.args.get('cursor','')
             if re.fullmatch(r'[1-9][0-9]{0,17}',cursor):params['last_id']=cursor
-            raw=prom.call(token,'/orders/list?'+urlencode(params))
+            raw=prom_orders_read(token,params)
             rows=checked_list(raw,'orders')
             next_cursor=str(rows[-1].get('id')) if len(rows)>=LIMIT and rows else None
         elif channel=='rozetka':
             page=max(1,min(1000,request.args.get('cursor',1,type=int)))
-            raw=rozetka_account().api('/orders/search?'+urlencode({'page':page,'expand':'purchases,delivery,user,status_data,payment_method_id,status_payment','sort':'-id'}))
+            raw=rz_client(account).api('/orders/search?'+urlencode({'page':page,'expand':'purchases,delivery,user,status_data,payment_method_id,status_payment','sort':'-id'}))
             rows=checked_list(raw,'orders','items')
             next_cursor=str(page+1) if rows else None
         elif channel in ('epicentr','kasta'):
@@ -224,7 +299,7 @@ def register(app, factory):
                 raw=prom.call(prom_token(factory,account),'/orders/'+ident).get('order')
                 options=ordertools.PROM_OPTIONS
             else:
-                api=rozetka_account()
+                api=rz_client(account)
                 raw=ordertools.rz_detail(api,ident)
                 options=ordertools.rz_options(raw,api)
         elif channel=='epicentr':
@@ -260,7 +335,7 @@ def register(app, factory):
             if str(raw.get('status')).replace('cancelled','canceled')!=target:raise ValueError('Status not confirmed by readback')
             options=ordertools.PROM_OPTIONS
         else:
-            api=rozetka_account()
+            api=rz_client(account)
             current=ordertools.rz_detail(api,ident)
             if str(current.get('id'))!=ident or str(current.get('status'))!=expected:return jsonify(error='Статус вже змінився. Оновіть замовлення.'),409
             raw=ordertools.rz_status(api,ident,target,comment,request.form.get('ttn','').strip()[:40],request.form.get('duplicate','').strip())
@@ -287,7 +362,7 @@ def register(app, factory):
                 except (ValueError,KeyError,TypeError,AttributeError):continue
                 out.append({'id':ident,'label':txt(row.get('advert_title')) or 'Оголошення №'+txt(row.get('advert_id')),'preview':'','date':txt(row.get('updated_at') or row.get('created_at')),'unread':row.get('unread_count')})
             return jsonify(threads=out)
-        api=rozetka_account()
+        api=rz_client(account)
         out=[]
         for kind in ('items','orders'):
             for row in rz_threads(api,kind):
@@ -304,7 +379,7 @@ def register(app, factory):
         if channel=='olx':
             hist=olx_client(factory,account).history({'id':ident})
         else:
-            api=rozetka_account()
+            api=rz_client(account)
             hist=api.history(rz_room(api,ident))
         return jsonify(messages=[{'id':m['key'],'date':m['at'].isoformat(),'text':txt(m['body'],5000),'outgoing':not m['customer']} for m in sorted(hist,key=lambda m:(m['at'],m['seq']))])
 
@@ -318,7 +393,7 @@ def register(app, factory):
         if channel=='prom':prom_chat.send(prom_token(factory,account),ident,message)
         elif channel=='olx':olx_client(factory,account).send({'id':ident},message)
         else:
-            api=rozetka_account()
+            api=rz_client(account)
             room=rz_room(api,ident)
             api.send({'id':ident,'receiver':int(room['user_id'])},message)
         return jsonify(sent=True)
