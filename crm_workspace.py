@@ -1,5 +1,8 @@
 """Separate CRM workspace using existing AutoPost credentials. No sales automation."""
 from contextlib import closing
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+from threading import Lock
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from functools import wraps
@@ -81,20 +84,64 @@ def normalize_order(row):
 
     return ordertools.enrich(row,out,txt,amount)
 
-def normalize_prom_room(r):
+# Store-specific, short-lived in-memory cache; never store credentials or client details.
+_client_name_cache = {}
+_client_name_lock = Lock()
+
+def prom_client_name(token, client_id):
+    cid = txt(client_id, 32)
+    if not re.fullmatch(r'[1-9][0-9]{0,18}',cid):
+        return ''
+    key = (sha256(token.encode()).digest(), cid)
+    now = time.monotonic()
+    with _client_name_lock:
+        cached = _client_name_cache.get(key)
+        if cached and cached[0] > now:
+            return cached[1]
+    name = ''
+    try:
+        data = prom.request_json('GET', prom.BASE+'/clients/'+cid, token, None, timeout=4)
+        client = data.get('client') if isinstance(data,dict) else None
+        if isinstance(client,dict) and txt(client.get('id')) == cid:
+            name = txt(client.get('client_full_name')).strip()
+    except (OSError, ValueError):
+        pass
+    with _client_name_lock:
+        if len(_client_name_cache) >= 3000:
+            _client_name_cache.clear()
+        _client_name_cache[key] = (now + (1800 if name else 90), name)
+    return name
+
+def normalize_prom_room(r, names=None):
     ident = txt(r.get('ident'), 200)
     if not re.fullmatch(r'[a-zA-Z0-9_-]{1,200}',ident): return None
     last = r.get('last_message') or {}
     if not isinstance(last,dict): last = {}
-    return {'id':ident,'label':txt(r.get('name') or r.get('title') or r.get('client_name') or r.get('interlocutor_name')) or 'Діалог '+ident[-8:],
+    cid = txt(r.get('buyer_client_id'),32)
+    user = re.fullmatch(r'([0-9]+)_[0-9]+_buyer',ident)
+    user_id = user.group(1) if user else ident
+    name = (names or {}).get(cid) or txt(r.get('client_name') or r.get('interlocutor_name') or r.get('name') or r.get('title')).strip()
+    return {'id':ident,'label':name or 'Клієнт №'+user_id,'name_known':bool(name),
             'preview':txt(last.get('body') or r.get('last_message_body'),500),
-            'date':txt(last.get('date_sent') or r.get('updated_at') or r.get('date_updated'),80),
+            'date':txt(last.get('date_sent') or r.get('date_sent') or r.get('updated_at') or r.get('date_updated'),80),
             'unread':r.get('unread_count') if type(r.get('unread_count')) is int else None}
+
+def prom_rooms(token):
+    raw = prom_chat.chat(token,'rooms?limit=20&sort=desc&project=promua')
+    rows = [r for r in checked_list(raw,'rooms') if isinstance(r,dict)]
+    ids = list(dict.fromkeys(txt(r.get('buyer_client_id'),32) for r in rows if r.get('buyer_client_id')))[:20]
+    names = {}
+    if ids:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            names = dict(zip(ids, pool.map(lambda cid: prom_client_name(token,cid), ids)))
+    return [v for r in rows if (v:=normalize_prom_room(r,names))]
 
 def messages_prom(token, ident):
     p=urlencode({'room_ident':ident,'limit':50,'sort':'desc','project':'promua'})
     rows=checked_list(prom_chat.chat(token,'messages_history?'+p),'messages')
-    return [{'id':txt(r.get('id')),'date':txt(r.get('date_sent')),'outgoing':r.get('is_sender') is True,'text':txt(r.get('body'),5000)} for r in sorted((x for x in rows if isinstance(x,dict)), key=lambda x: x.get('id') if type(x.get('id')) is int else 0)]
+    return [{'id':txt(r.get('id')),'date':txt(r.get('date_sent')),'outgoing':r.get('is_sender') is True,
+             'sender_name':txt(r.get('user_name')).strip() if r.get('is_sender') is False else '',
+             'text':txt(r.get('body'),5000)} for r in sorted((x for x in rows if isinstance(x,dict)), key=lambda x: x.get('id') if type(x.get('id')) is int else 0)]
 
 def olx_client(factory, account):
     olx_auth.refresh_pending(factory,chat_account_ids=[account])
@@ -195,6 +242,12 @@ def register(app, factory):
     @bp.get('/crm/manifest.webmanifest')
     def manifest():
         return send_from_directory(ASSETS,'manifest.webmanifest',mimetype='application/manifest+json')
+
+    @bp.get('/crm/sw.js')
+    def service_worker():
+        response = send_from_directory(ASSETS,'sw.js',mimetype='application/javascript',max_age=0)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
 
     @bp.get('/crm/api/accounts')
     def accounts():
@@ -349,9 +402,7 @@ def register(app, factory):
     def threads(channel,account):
         if channel in ('epicentr','kasta'):return jsonify(threads=[],limitation='API клієнтських чатів цього майданчика не підтверджено. Переписки доступні в кабінеті продавця.')
         if channel=='prom':
-            raw=prom_chat.chat(prom_token(factory,account),'rooms?limit=50&sort=desc&project=promua')
-            rows=checked_list(raw,'rooms')
-            return jsonify(threads=[v for r in rows if isinstance(r,dict) and (v:=normalize_prom_room(r))])
+            return jsonify(threads=prom_rooms(prom_token(factory,account)))
         if channel=='olx':
             api=olx_client(factory,account)
             raw=api.api('/threads?limit=50&offset=0')
