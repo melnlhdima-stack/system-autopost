@@ -1,11 +1,12 @@
 'use strict';
 const $=id=>document.getElementById(id), labels={prom:'Prom.ua',olx:'OLX',rozetka:'ROZETKA',epicentr:'Епіцентр',kasta:'Kasta'};
-const state={view:'orders',accounts:[],rows:{orders:[],chats:[]},reports:{orders:{},chats:{}},next:{},csrf:'',selected:null,request:0,chatRequest:0,loaded:{},loading:false,sending:false,checks:{},checking:false};
+const state={visible:{orders:40,chats:40},seen:{orders:{},chats:{}},extraOrders:{},snapshotController:null,poll:null,view:'orders',accounts:[],rows:{orders:[],chats:[]},reports:{orders:{},chats:{}},next:{},csrf:'',selected:null,request:0,chatRequest:0,loaded:{},loading:false,sending:false,checks:{},checking:false};
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const key=a=>a.channel+':'+a.id;
 const endpoint=(a,part)=>'/crm/api/'+a.channel+'/'+a.id+'/'+part;
-const date=v=>{if(!v)return '—';const d=new Date(v);return isNaN(d)?String(v).slice(0,22):d.toLocaleString('uk-UA',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Kyiv'})};
-const money=v=>v==null?'—':new Intl.NumberFormat('uk-UA',{style:'currency',currency:'UAH'}).format(Number(v));
+const dateFormatter=new Intl.DateTimeFormat('uk-UA',{dateStyle:'short',timeStyle:'short',timeZone:'Europe/Kyiv'});const moneyFormatter=new Intl.NumberFormat('uk-UA',{style:'currency',currency:'UAH'});const numberFormatter=new Intl.NumberFormat('uk-UA');
+const date=v=>{if(!v)return '—';const d=new Date(v);return isNaN(d)?String(v).slice(0,22):dateFormatter.format(d)};
+const money=v=>v==null?'—':moneyFormatter.format(Number(v));
 const initials=name=>String(name||'').trim().split(/\s+/).slice(0,2).map(p=>p[0]||'').join('').toUpperCase();
 const badge=a=>'<span class="tag '+esc(a.channel)+'">'+esc(labels[a.channel])+'</span>';
 async function api(url,opts={}){const r=await fetch(url,{...opts,credentials:'same-origin',cache:'no-store'});let d;try{d=await r.json()}catch{throw Error('Сервер не повернув дані CRM')};if(!r.ok)throw Error(d.error||'Помилка API');return d}
@@ -23,18 +24,20 @@ async function checkStore(a){const k=key(a);state.checks[k]={busy:true};renderSt
 async function checkAll(){if(state.checking)return;state.checking=true;renderStores();try{const d=await api('/crm/api/accounts');state.accounts=d.accounts;state.csrf=d.csrf;const selected=$('storeFilter').value;$('storeFilter').innerHTML='<option value="">Усі магазини</option>'+state.accounts.map(a=>'<option value="'+esc(key(a))+'" '+(!a.active?'disabled':'')+'>'+esc(labels[a.channel]+' · '+a.name)+'</option>').join('');if(state.accounts.some(a=>key(a)===selected&&a.active))$('storeFilter').value=selected;let i=0;const accounts=state.accounts.filter(a=>a.active);const worker=async()=>{while(i<accounts.length)await checkStore(accounts[i++])};await Promise.all([worker(),worker()]);}catch(e){note(e.message)}finally{state.checking=false;renderStores()}}
 $('checkAll').onclick=checkAll;
 $('storeList').onclick=e=>{const b=e.target.closest('[data-check]');if(!b)return;const a=state.accounts.find(a=>key(a)===b.dataset.check);if(a&&!state.checking)checkStore(a)};
-function filter(rows){let q=$('search').value.toLowerCase().trim(),s=$('storeFilter').value,st=$('status').value;return rows.filter(x=>(!s||key(x.account)===s)&&(!st||state.view!=='orders'||x.status===st)&&(!q||JSON.stringify(x).toLowerCase().includes(q)))}
+const searchable=new WeakMap();function searchText(x){let v=searchable.get(x);if(v===undefined){v=JSON.stringify(x).toLowerCase();searchable.set(x,v)}return v}
+function filter(rows){let q=$('search').value.toLowerCase().trim(),s=$('storeFilter').value,st=$('status').value;return rows.filter(x=>(!s||key(x.account)===s)&&(!st||state.view!=='orders'||x.status===st)&&(!q||searchText(x).includes(q)))}
 function refreshStatus(){const prev=$('status').value;const vals=[...new Set(state.rows.orders.map(x=>x.status).filter(Boolean))].sort();$('status').innerHTML='<option value="">Усі статуси</option>'+vals.map(s=>'<option>'+esc(s)+'</option>').join('');if(vals.includes(prev))$('status').value=prev}
 const channelColors={prom:'#7565e8',olx:'#24ad9b',rozetka:'#74bd70',epicentr:'#e99c33',kasta:'#d55c9b'};
 const statusColor=(v)=>{v=String(v||'').toLowerCase();if(/скас|відмов|повер|cancel|reject|return|declin/.test(v))return ['status-red','#e17a83'];if(/викон|заверш|отрим|достав|complete|deliver|done/.test(v))return ['status-green','#29b78d'];if(/нов|очіку|pending|new|wait/.test(v))return ['status-yellow','#e3ad4e'];if(/прийн|відправ|оброб|work|process|ship|accept/.test(v))return ['status-blue','#7067e6'];return ['','#9ba6bb']};
-const dayKey=d=>new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit',day:'2-digit'}).format(d);
-const number=v=>new Intl.NumberFormat('uk-UA').format(v);
+const dayFormatter=new Intl.DateTimeFormat('sv-SE',{timeZone:'Europe/Kyiv',year:'numeric',month:'2-digit',day:'2-digit'});const dayKey=d=>dayFormatter.format(d);
+const number=v=>numberFormatter.format(v);
 function renderAnalytics(rows){
  const known=rows.filter(r=>r.amount!==null&&r.amount!==undefined&&r.amount!==''&&Number.isFinite(Number(r.amount)));
  const loaded=state.loaded.orders||state.rows.orders.length>0;
  $('orderCount').textContent=loaded?number(rows.length):'—';
  $('orderTotal').textContent=known.length?money(known.reduce((a,r)=>a+Number(r.amount),0)):'—';
  $('amountHint').textContent=known.length<rows.length?known.length+' із '+rows.length+' сум доступно':'Не є чистим прибутком';
+ if(matchMedia('(max-width:560px)').matches&&!$('analytics').classList.contains('mobile-expanded'))return;
  const counts={prom:0,olx:0,rozetka:0,epicentr:0,kasta:0}; rows.forEach(r=>{if(Object.hasOwn(counts,r.account.channel))counts[r.account.channel]++});
  const total=Object.values(counts).reduce((a,b)=>a+b,0);
  let stop=0;const colors=Object.keys(counts).map(k=>{let start=stop;stop+=total?counts[k]/total*100:0;return channelColors[k]+' '+start+'% '+stop+'%'});
@@ -51,14 +54,101 @@ function renderAnalytics(rows){
 function render(){const orders=state.rows.orders,chats=state.rows.chats,v=state.view;
 const chatLoaded=state.loaded.chats||chats.length>0,unread=chats.reduce((n,x)=>n+(Number.isFinite(x.unread)?x.unread:0),0);
 $('chatCount').textContent=chatLoaded?number(chats.length):'—';$('chatHint').textContent=chatLoaded?(unread?number(unread)+' непрочитаних (з доступних даних)':'Завантажені переписки'):'Відкрийте повідомлення';$('navUnread').hidden=!unread;$('navUnread').textContent=number(unread);$('inboxCount').textContent=chatLoaded?number(filter(chats).length):'—';
-$('stats').hidden=v!=='orders';$('analytics').hidden=v!=='orders';$('statusLabel').hidden=v!=='orders';$('orders').hidden=v!=='orders';$('chats').hidden=v!=='chats';$('stores').hidden=v!=='stores';$('toolbar').hidden=v==='stores';$('storeFilter').disabled=v==='stores';$('search').disabled=v==='stores';$('title').textContent={orders:'Замовлення',chats:'Повідомлення',stores:'Магазини'}[v];$('crumb').textContent={orders:'Продажі',chats:'Вхідні',stores:'Підключення'}[v];$('subtitle').textContent={orders:'Усі канали продажів в одному робочому просторі.',chats:'Переписки з клієнтами різних маркетплейсів.',stores:'Підключені акаунти та стан інтеграцій.'}[v];$('syncLabel').textContent=state.loading?'Оновлення…':state.loaded[v]?'Запит завершено':v==='stores'?'Дані AutoPost':'Очікування даних';
+$('stats').hidden=v!=='orders';$('analytics').hidden=v!=='orders';$('analyticsToggle').hidden=v!=='orders';$('statusLabel').hidden=v!=='orders';$('orders').hidden=v!=='orders';$('chats').hidden=v!=='chats';$('stores').hidden=v!=='stores';$('toolbar').hidden=v==='stores';$('storeFilter').disabled=v==='stores';$('search').disabled=v==='stores';$('title').textContent={orders:'Замовлення',chats:'Повідомлення',stores:'Магазини'}[v];$('crumb').textContent={orders:'Продажі',chats:'Вхідні',stores:'Підключення'}[v];$('subtitle').textContent={orders:'Усі канали продажів в одному робочому просторі.',chats:'Переписки з клієнтами різних маркетплейсів.',stores:'Підключені акаунти та стан інтеграцій.'}[v];$('syncLabel').textContent=state.loading?'Синхронізація…':state.loaded[v]?'Оновлено '+(state.lastSync?date(state.lastSync):''):v==='stores'?'Дані AutoPost':'Очікування даних';
 if(v==='orders')renderAnalytics(filter(orders));
-if(v==='orders'){const rows=filter(orders).sort((a,b)=>String(b.date).localeCompare(String(a.date)));$('visibleOrders').textContent=number(rows.length)+' записів';$('orderRows').innerHTML=rows.map(x=>'<tr tabindex="0" data-key="'+esc(x.uid)+'"><td>№ '+esc(x.number||x.id)+'</td><td>'+badge(x.account)+'<div>'+esc(x.account.name)+'</div></td><td>'+esc(x.client||'—')+'<div class="muted">'+esc(x.phone)+'</div><div class="muted">'+esc([x.carrier,x.city,x.branch].filter(Boolean).join(' · ')||x.delivery||'')+'</div><div class="muted">'+esc(x.ttn?'ТТН '+x.ttn:'')+'</div></td><td>'+productSummary(x)+'</td><td>'+esc(money(x.amount))+'</td><td><span class="tag '+statusColor(x.status)[0]+'">'+esc(x.status||'—')+'</span></td><td>'+esc(date(x.date))+'</td></tr>').join('');$('orderEmpty').hidden=!!rows.length;$('orderEmpty').textContent=state.loading?'Завантажуємо замовлення…':'У завантажених даних немає замовлень за цими фільтрами.';$('pagination').innerHTML=selectedAccounts().filter(a=>state.next[key(a)]).map(a=>'<button data-more="'+esc(key(a))+'">Ще: '+esc(a.name)+'</button>').join('')}
-if(v==='chats'){const active=chats.find(x=>x.uid===state.selected?.uid);if(active&&active.name_known){state.selected.label=active.label;state.selected.name_known=true;$('conversationTitle').textContent=active.label;$('conversationAvatar').textContent=initials(active.label)}$('chatList').innerHTML=filter(chats).sort((a,b)=>String(b.date).localeCompare(String(a.date))).map(x=>'<button data-chat="'+esc(x.uid)+'" class="chat-item '+(state.selected?.uid===x.uid?'selected':'')+'">'+ '<span class="thread-avatar">'+esc(x.name_known?initials(x.label):'•')+'</span><span class="thread-content"><strong>'+esc(x.label)+'</strong>'+badge(x.account)+' <span class="muted">'+esc(x.account.name)+'</span><p>'+esc(x.preview||date(x.date))+'</p></span>'+(x.unread>0?'<span class="tag">Нових: '+esc(x.unread)+'</span>':'')+'</button>').join('')||'<div class="empty">'+(state.loading?'Завантажуємо діалоги…':'Діалогів не знайдено')+'</div>'}
-const reports=state.reports[v]||{};$('connectionReports').innerHTML=Object.entries(reports).filter(([k])=>!$('storeFilter').value||$('storeFilter').value===k).map(([k,r])=>'<span class="report '+(r.error||r.limitation?'warn':'')+'" title="'+esc(r.error||r.limitation||'')+'">'+esc(r.name)+': '+esc(r.error?r.error:r.limitation?'Обмежений доступ':r.count+' отримано')+'</span>').join('');$('progress').hidden=!state.loading}
-async function loadStore(a,v,run,cursor){const k=key(a);try{const d=await api(endpoint(a,v==='chats'?'threads':'orders')+(cursor?'?cursor='+encodeURIComponent(cursor):''));if(run!==state.request)return;const oldNames=new Map(state.rows.chats.filter(x=>x.name_known).map(x=>[x.uid,x.label]));const rows=(d[v==='chats'?'threads':'orders']||[]).map(x=>{const uid=k+':'+x.id;return {...x,...(v==='chats'&&!x.name_known&&oldNames.has(uid)?{label:oldNames.get(uid),name_known:true}:{}),account:a,uid}});if(cursor){state.rows[v]=[...new Map([...state.rows[v],...rows].map(x=>[x.uid,x])).values()]}else{state.rows[v]=[...state.rows[v].filter(x=>key(x.account)!==k),...rows]};state.reports[v][k]={name:a.name,count:rows.length,limitation:d.limitation};if(v==='orders')state.next[k]=d.next;if(d.limitation)note(d.limitation);refreshStatus();render()}catch(e){if(run!==state.request)return;state.reports[v][k]={name:a.name,error:e.message};render()}}
-async function load(){if(state.view==='stores'){await checkAll();return}const v=state.view,run=++state.request,accounts=selectedAccounts();state.loading=true;note('');render();let index=0;const worker=async()=>{while(index<accounts.length&&run===state.request){const a=accounts[index++];await loadStore(a,v,run)}};await Promise.all(Array.from({length:Math.min(2,accounts.length)},worker));if(run===state.request){state.loading=false;state.loaded[v]=true;render();const errors=Object.values(state.reports[v]).filter(x=>x.error);if(errors.length)note('Деякі магазини не відповіли. Натисніть «Оновити» або перевірте доступ API. Попередньо завантажені дані не видаляються.');}}
-async function openChat(row){state.selected=row;$('chats').classList.add('chat-open');$('conversationAvatar').textContent=row.name_known?initials(row.label):'↔';state.chatRequest++;const seq=state.chatRequest;$('conversationTitle').textContent=row.label;$('conversationStore').textContent=labels[row.account.channel]+' · '+row.account.name;$('reply').hidden=true;$('messages').innerHTML='<div class="empty">Завантажуємо історію…</div>';render();try{const d=await api(endpoint(row.account,'messages/'+encodeURIComponent(row.id)));if(seq!==state.chatRequest)return;const buyer=[...d.messages].reverse().find(m=>!m.outgoing&&m.sender_name);if(!row.name_known&&buyer){row.label=buyer.sender_name;row.name_known=true;state.rows.chats=state.rows.chats.map(t=>t.uid===row.uid?{...t,label:row.label,name_known:true}:t);$('conversationTitle').textContent=row.label;$('conversationAvatar').textContent=initials(row.label);render()}const el=$('messages');el.innerHTML=d.messages.map(m=>'<div class="bubble '+(m.outgoing?'out':'')+'">'+esc(m.text)+'<small>'+esc((m.outgoing?'Ви · ':(m.sender_name|| (row.name_known?row.label:'Клієнт'))+' · ')+date(m.date))+'</small></div>').join('')||'<div class="empty">Історія порожня</div>';el.scrollTop=el.scrollHeight;$('reply').hidden=false}catch(e){if(seq===state.chatRequest)$('messages').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}}
+if(v==='orders'){const rows=filter(orders).sort((a,b)=>String(b.date).localeCompare(String(a.date)));$('visibleOrders').textContent=number(rows.length)+' записів';$('showMoreOrders').hidden=rows.length<=state.visible.orders;$('orderRows').innerHTML=rows.slice(0,state.visible.orders).map(x=>'<tr tabindex="0" data-key="'+esc(x.uid)+'"><td>№ '+esc(x.number||x.id)+'</td><td>'+badge(x.account)+'<div>'+esc(x.account.name)+'</div></td><td>'+esc(x.client||'—')+'<div class="muted">'+esc(x.phone)+'</div><div class="muted">'+esc([x.carrier,x.city,x.branch].filter(Boolean).join(' · ')||x.delivery||'')+'</div><div class="muted">'+esc(x.ttn?'ТТН '+x.ttn:'')+'</div></td><td>'+productSummary(x)+'</td><td>'+esc(money(x.amount))+'</td><td><span class="tag '+statusColor(x.status)[0]+'">'+esc(x.status||'—')+'</span></td><td>'+esc(date(x.date))+'</td></tr>').join('');$('orderEmpty').hidden=!!rows.length;$('orderEmpty').textContent=state.loading?'Завантажуємо замовлення…':'У завантажених даних немає замовлень за цими фільтрами.';$('pagination').innerHTML=selectedAccounts().filter(a=>state.next[key(a)]).map(a=>'<button data-more="'+esc(key(a))+'">Ще: '+esc(a.name)+'</button>').join('')}
+if(v==='chats'){const active=chats.find(x=>x.uid===state.selected?.uid);if(active&&active.name_known){state.selected.label=active.label;state.selected.name_known=true;$('conversationTitle').textContent=active.label;$('conversationAvatar').textContent=initials(active.label)}const shown=filter(chats).sort((a,b)=>String(b.date).localeCompare(String(a.date)));$('showMoreChats').hidden=shown.length<=state.visible.chats;$('chatList').innerHTML=shown.slice(0,state.visible.chats).map(x=>'<button data-chat="'+esc(x.uid)+'" class="chat-item '+(state.selected?.uid===x.uid?'selected':'')+'">'+ '<span class="thread-avatar">'+esc(x.name_known?initials(x.label):'•')+'</span><span class="thread-content"><strong>'+esc(x.label)+'</strong>'+badge(x.account)+' <span class="muted">'+esc(x.account.name)+'</span><p>'+esc(x.preview||date(x.date))+'</p></span>'+(x.unread>0?'<span class="tag">Нових: '+esc(x.unread)+'</span>':'')+'</button>').join('')||'<div class="empty">'+(state.loading?'Завантажуємо діалоги…':'Діалогів не знайдено')+'</div>'}
+const reports=state.reports[v]||{};$('connectionReports').innerHTML=Object.entries(reports).filter(([k])=>!$('storeFilter').value||$('storeFilter').value===k).map(([k,r])=>'<span class="report '+(r.error||r.limitation||r.stale&&!r.pending?'warn':'')+'" title="'+esc(r.error||r.limitation||(r.updated_at?'Оновлено '+date(r.updated_at):''))+'">'+esc(r.name)+': '+esc(r.error?r.error:r.limitation?'Обмежений доступ':r.pending?'Оновлюється…':r.stale?'Збережені дані ('+r.count+')':r.count+' отримано')+'</span>').join('');$('progress').hidden=!state.loading}
+async function loadStore(a,v,run,cursor){const k=key(a);try{const d=await api(endpoint(a,v==='chats'?'threads':'orders')+(cursor?'?cursor='+encodeURIComponent(cursor):''));if(run!==state.request)return;const oldNames=new Map(state.rows.chats.filter(x=>x.name_known).map(x=>[x.uid,x.label]));const rows=(d[v==='chats'?'threads':'orders']||[]).map(x=>{const uid=k+':'+x.id;return {...x,...(v==='chats'&&!x.name_known&&oldNames.has(uid)?{label:oldNames.get(uid),name_known:true}:{}),account:a,uid}});if(cursor){state.extraOrders[k]=[...new Map([...(state.extraOrders[k]||[]),...rows].map(x=>[x.uid,x])).values()];state.rows[v]=[...new Map([...state.rows[v],...rows].map(x=>[x.uid,x])).values()]}else{state.rows[v]=[...state.rows[v].filter(x=>key(x.account)!==k),...rows]};state.reports[v][k]={name:a.name,count:rows.length,limitation:d.limitation};if(v==='orders')state.next[k]=d.next;if(d.limitation)note(d.limitation);refreshStatus();render()}catch(e){if(run!==state.request)return;state.reports[v][k]={name:a.name,error:e.message};render()}}
+function setAccounts(accounts,csrf){
+ const changed=JSON.stringify(state.accounts)!==JSON.stringify(accounts);
+ state.accounts=accounts;state.csrf=csrf;
+ if(changed){
+   const selected=$('storeFilter').value;
+   $('storeFilter').innerHTML='<option value="">Усі магазини</option>'+accounts.map(a=>'<option value="'+esc(key(a))+'" '+(!a.active?'disabled':'')+'>'+esc(labels[a.channel]+' · '+a.name)+'</option>').join('');
+   if(accounts.some(a=>key(a)===selected&&a.active))$('storeFilter').value=selected;
+   const allowed=new Set(accounts.filter(a=>a.active).map(key));
+   for(const v of ['orders','chats'])state.rows[v]=state.rows[v].filter(x=>allowed.has(key(x.account)));
+   renderStores();
+ }
+ return changed;
+}
+function applySnapshot(d,v){
+ let changed=setAccounts(d.accounts,d.csrf);
+ const oldNames=new Map(state.rows.chats.filter(x=>x.name_known).map(x=>[x.uid,x.label]));
+ for(const r of d.stores){
+   const a=state.accounts.find(a=>a.id===r.id&&a.channel===r.channel);if(!a)continue;
+   const k=key(a),previous=state.reports[v][k];
+   const report={name:a.name,count:r.data?.[v==='chats'?'threads':'orders']?.length??previous?.count??0,
+     error:r.error,limitation:r.data?.limitation,pending:r.pending,stale:r.stale,updated_at:r.updated_at};
+   if(JSON.stringify(previous)!==JSON.stringify(report)){state.reports[v][k]=report;changed=true}
+   if(r.data&&state.seen[v][k]!==r.updated_at){
+     state.seen[v][k]=r.updated_at;
+     let rows=(r.data[v==='chats'?'threads':'orders']||[]).map(x=>{
+       const uid=k+':'+x.id;return {...x,...(v==='chats'&&!x.name_known&&oldNames.has(uid)?{label:oldNames.get(uid),name_known:true}:{}),account:a,uid}
+     });
+     if(v==='orders'){
+       const older=state.extraOrders[k]||[];
+       rows=[...new Map([...older,...rows].map(x=>[x.uid,x])).values()];
+       if(!older.length)state.next[k]=r.data.next;
+     }
+     state.rows[v]=[...state.rows[v].filter(x=>key(x.account)!==k),...rows];
+     changed=true;
+   }
+ }
+ const before=state.loading;state.loading=!!d.pending;state.loaded[v]=!d.pending||state.rows[v].length>0;
+ state.lastSync=Object.values(state.reports[v]).map(r=>r.updated_at).filter(Boolean).sort().at(-1)||null;
+ if(changed||before!==state.loading){refreshStatus();render()}
+ if(Object.values(state.reports[v]).some(r=>r.error))note('Деякі магазини не відповіли. Показуємо попередні дані, якщо вони доступні.');else note('');
+}
+async function load(force=false,continuation=false){
+ if(state.view==='stores'){if(force)await checkAll();return}
+ if(document.visibilityState!=='visible'&&!force)return;
+ clearTimeout(state.poll);
+ const v=state.view,run=continuation?state.request:++state.request;
+ state.snapshotController?.abort();const controller=new AbortController();state.snapshotController=controller;
+ if(!continuation&&!state.rows[v].length){state.loading=true;render()}
+ const filter=$('storeFilter').value;
+ try{
+   const q=new URLSearchParams({view:v,store:filter,refresh:force?'1':'0',poll:continuation?'1':'0'});
+   const d=await api('/crm/api/snapshot?'+q,{signal:controller.signal});
+   if(run!==state.request||state.view!==v)return;
+   applySnapshot(d,v);
+   if(d.pending&&document.visibilityState==='visible')state.poll=setTimeout(()=>load(false,true),1600);
+ }catch(e){
+   if(e.name==='AbortError'||run!==state.request)return;
+   state.loading=false;render();note('Не вдалося оновити дані. Попередні записи залишено.');
+ }
+}
+const histories=new Map();
+function paintHistory(row,messages,quiet=false){
+ const buyer=[...messages].reverse().find(m=>!m.outgoing&&m.sender_name);
+ if(!row.name_known&&buyer){row.label=buyer.sender_name;row.name_known=true;state.rows.chats=state.rows.chats.map(t=>t.uid===row.uid?{...t,label:row.label,name_known:true}:t);$('conversationTitle').textContent=row.label;$('conversationAvatar').textContent=initials(row.label);render()}
+ const el=$('messages'),nearBottom=el.scrollHeight-el.clientHeight-el.scrollTop<80,oldTop=el.scrollTop;
+ el.innerHTML=messages.map(m=>'<div class="bubble '+(m.outgoing?'out':'')+'">'+esc(m.text)+'<small>'+esc((m.outgoing?'Ви · ':(m.sender_name|| (row.name_known?row.label:'Клієнт'))+' · ')+date(m.date))+'</small></div>').join('')||'<div class="empty">Історія порожня</div>';
+ if(!quiet||nearBottom)el.scrollTop=el.scrollHeight;else el.scrollTop=oldTop;
+ $('reply').hidden=false;
+}
+async function readChat(row,quiet=false){
+ if(quiet&&state.chatLoading)return;
+ const seq=++state.chatRequest;state.chatLoading=true;
+ try{
+   const d=await api(endpoint(row.account,'messages/'+encodeURIComponent(row.id)));
+   if(seq!==state.chatRequest||state.selected?.uid!==row.uid)return;
+   const signature=JSON.stringify(d.messages),previous=histories.get(row.uid);
+   histories.delete(row.uid);histories.set(row.uid,{messages:d.messages,signature});
+   while(histories.size>12)histories.delete(histories.keys().next().value);
+   if(!quiet||previous?.signature!==signature)paintHistory(row,d.messages,quiet);
+ }catch(e){if(seq===state.chatRequest&&!histories.has(row.uid))$('messages').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+ finally{if(seq===state.chatRequest)state.chatLoading=false}
+}
+async function openChat(row){
+ state.selected=row;$('chats').classList.add('chat-open');$('conversationAvatar').textContent=row.name_known?initials(row.label):'↔';
+ $('conversationTitle').textContent=row.label;$('conversationStore').textContent=labels[row.account.channel]+' · '+row.account.name;
+ const old=histories.get(row.uid);
+ if(old)paintHistory(row,old.messages);else {$('reply').hidden=true;$('messages').innerHTML='<div class="empty">Завантажуємо історію…</div>'}
+ render();await readChat(row);
+}
 const photoHTML=(p,cls='')=>p?.image&&/^https:\/\//i.test(p.image)?'<img class="product-photo '+cls+'" src="'+esc(p.image)+'" alt="'+esc(p.name||'Фото товару')+'" loading="lazy" decoding="async" referrerpolicy="no-referrer">':'<span class="product-photo photo-empty '+cls+'">Фото<br>немає</span>';
 function productSummary(x){const p=x.items?.[0];return '<div class="product-cell">'+photoHTML(p)+'<div><b>'+esc(p?.name||p?.sku||'—')+'</b><small>'+esc(p?.sku||'')+(x.items?.length>1?' · +'+(x.items.length-1)+' поз.':'')+'</small></div></div>'}
 let detailSeq=0,detailBusy=false;
@@ -75,11 +165,17 @@ function detailMarkup(x,options=[],statusMessage=''){
  select.onchange=()=>{const chosen=options.find(o=>o.value===select.value);$('reasonField').hidden=!(x.account.channel==='prom'&&select.value==='canceled');$('cancelReason').required=!$('reasonField').hidden;$('ttnField').hidden=!chosen?.requires_ttn;$('statusTTN').required=!!chosen?.requires_ttn;$('duplicateField').hidden=!chosen?.requires_duplicate;$('duplicateId').required=!!chosen?.requires_duplicate};
  form.onsubmit=async e=>{e.preventDefault();if(detailBusy)return;const opt=options.find(o=>o.value===select.value);if(!opt)return;if(!confirm('Передати статус «'+opt.label+'» для замовлення № '+(x.number||x.id)+' у '+labels[x.account.channel]+'?'))return;
  detailBusy=true;const b=form.querySelector('button');b.disabled=true;$('statusFeedback').textContent='Передаємо статус…';
- const seq=detailSeq;try{const d=await api(endpoint(x.account,'order/'+encodeURIComponent(x.id)+'/status'),{method:'POST',body:new URLSearchParams({csrf:state.csrf,status:opt.value,expected:x.status_code||'',reason:$('cancelReason').value,comment:$('statusComment').value,ttn:$('statusTTN').value,duplicate:$('duplicateId').value})});if(d.confirmed!==true)throw Error('Не підтверджено');const updated={...x,...d.order};state.rows.orders=state.rows.orders.map(r=>r.uid===x.uid?updated:r);refreshStatus();render();if(seq===detailSeq&&$('details').open)detailMarkup(updated,d.options||[],'Статус підтверджено маркетплейсом.');}catch(e){if(seq===detailSeq&&$('statusFeedback'))$('statusFeedback').textContent='Не підтверджено. Оновіть замовлення перед повтором. '+e.message}finally{detailBusy=false;b.disabled=false}};
+ const seq=detailSeq;try{const d=await api(endpoint(x.account,'order/'+encodeURIComponent(x.id)+'/status'),{method:'POST',body:new URLSearchParams({csrf:state.csrf,status:opt.value,expected:x.status_code||'',reason:$('cancelReason').value,comment:$('statusComment').value,ttn:$('statusTTN').value,duplicate:$('duplicateId').value})});if(d.confirmed!==true)throw Error('Не підтверджено');state.seen.orders[key(x.account)]=null;const updated={...x,...d.order};state.rows.orders=state.rows.orders.map(r=>r.uid===x.uid?updated:r);refreshStatus();render();if(seq===detailSeq&&$('details').open)detailMarkup(updated,d.options||[],'Статус підтверджено маркетплейсом.');}catch(e){if(seq===detailSeq&&$('statusFeedback'))$('statusFeedback').textContent='Не підтверджено. Оновіть замовлення перед повтором. '+e.message}finally{detailBusy=false;b.disabled=false}};
 }
 async function orderDetail(x){const seq=++detailSeq;detailMarkup(x,[],['prom','rozetka','epicentr'].includes(x.account.channel)?'Завантаження повних деталей…':'Дані зі списку замовлень');$('details').showModal();if(!['prom','rozetka','epicentr'].includes(x.account.channel))return;try{const d=await api(endpoint(x.account,'order/'+encodeURIComponent(x.id)));if(seq!==detailSeq||!$('details').open)return;const updated={...x,...d.order};state.rows.orders=state.rows.orders.map(r=>r.uid===x.uid?updated:r);render();detailMarkup(updated,d.options||[])}catch(e){if(seq===detailSeq&&$('details').open)detailMarkup(x,[],'Не вдалося отримати повні деталі: '+e.message)}}
-document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{state.request++;state.loading=false;state.view=b.dataset.view;document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n===b));$('search').value='';note('');render();if(state.view==='stores'){renderStores();if(!Object.keys(state.checks).length)checkAll()}else if(!state.loaded[state.view])load()});
-$('storeFilter').onchange=()=>{render();if(state.view!=='stores')load()};$('search').oninput=render;$('status').onchange=render;$('refresh').onclick=load;$('close').onclick=()=>$('details').close();
+document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{state.request++;clearTimeout(state.poll);state.snapshotController?.abort();state.loading=false;state.view=b.dataset.view;document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n===b));$('search').value='';note('');render();if(state.view==='stores'){renderStores()}else load(false)});
+let searchTimer;
+$('storeFilter').onchange=()=>{state.visible[state.view]=40;render();if(state.view!=='stores')load(false)};
+$('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{state.visible[state.view]=40;render()},120)};
+$('status').onchange=()=>{state.visible.orders=40;render()};$('refresh').onclick=()=>load(true);
+$('showMoreOrders').onclick=()=>{state.visible.orders+=40;render()};
+$('showMoreChats').onclick=()=>{state.visible.chats+=40;render()};
+$('analyticsToggle').onclick=()=>{const open=$('analytics').classList.toggle('mobile-expanded');$('analyticsToggle').setAttribute('aria-expanded',String(open));render()};$('close').onclick=()=>$('details').close();
 $('orderRows').onclick=e=>{const t=e.target.closest('[data-key]');if(t){const x=state.rows.orders.find(x=>x.uid===t.dataset.key);if(x)orderDetail(x)}};$('orderRows').onkeydown=e=>{if(e.key==='Enter')e.target.click()};
 $('pagination').onclick=async e=>{const b=e.target.closest('[data-more]');if(!b)return;const a=state.accounts.find(a=>key(a)===b.dataset.more);if(!a)return;b.disabled=true;await loadStore(a,'orders',state.request,state.next[key(a)]);b.disabled=false};
 $('chatList').onclick=e=>{const b=e.target.closest('[data-chat]');const x=b&&state.rows.chats.find(x=>x.uid===b.dataset.chat);if(x&&!state.sending){$('messageText').value='';openChat(x)}};
@@ -88,8 +184,13 @@ $('chatBack').onclick=()=>{$('chats').classList.remove('chat-open')};
 let deferred;const appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);if(appleMobile&&!navigator.standalone&&!matchMedia('(display-mode: standalone)').matches)$('install').hidden=false;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;$('install').hidden=false});$('install').onclick=async()=>{if(deferred){await deferred.prompt();deferred=null;$('install').hidden=true}else if(appleMobile){alert('У Safari натисніть «Поділитися» → «На початковий екран» → «Додати».')}};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/crm/sw.js',{scope:'/crm/'}).catch(()=>{});
-(async()=>{try{const d=await api('/crm/api/accounts');state.accounts=d.accounts;state.csrf=d.csrf;$('storeFilter').innerHTML='<option value="">Усі магазини</option>'+state.accounts.map(a=>'<option value="'+esc(key(a))+'" '+(!a.active?'disabled':'')+'>'+esc(labels[a.channel]+' · '+a.name)+'</option>').join('');renderStores();render();await load()}catch(e){note(e.message);$('orderEmpty').textContent='Підключення недоступні.'}})();
-// Refresh the active view while the CRM is open; no background sends or status edits.
-setInterval(()=>{if(document.visibilityState==='visible'&&!state.loading&&!state.sending&&!detailBusy&&state.view!=='stores')load()},120000);
+render();load(false);
+// Poll only the visible workspace; no overlapping refreshes or hidden-tab traffic.
+setInterval(()=>{if(document.visibilityState==='visible'&&!state.loading&&!state.sending&&!detailBusy&&state.view!=='stores')load(false)},45000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!state.sending&&!detailBusy&&state.view!=='stores')load(false);else {clearTimeout(state.poll);state.snapshotController?.abort()}});
+window.addEventListener('online',()=>{if(state.view!=='stores')load(false)});
+setInterval(()=>{if(document.visibilityState==='visible'&&state.view==='chats'&&state.selected&&!state.sending&&!state.chatLoading&&(matchMedia('(min-width:561px)').matches||$('chats').classList.contains('chat-open')))readChat(state.selected,true)},20000);
+if(window.visualViewport){const syncViewport=()=>{const h=window.visualViewport.height;document.documentElement.style.setProperty('--visible-height',h+'px');document.body.classList.toggle('keyboard-open',window.innerHeight-h>130)};window.visualViewport.addEventListener('resize',syncViewport);syncViewport()}
 
 document.addEventListener('error',e=>{if(e.target.matches?.('img.product-photo')){const span=document.createElement('span');span.className=e.target.className+' photo-empty';span.textContent='Фото немає';e.target.replaceWith(span)}},true);
+

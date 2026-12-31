@@ -249,24 +249,38 @@ def register(app, factory):
         response.headers['Cache-Control'] = 'no-store'
         return response
 
+    def read_accounts():
+        with closing(factory()) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute('SELECT id,name,is_active,connection_status,prom_api_token IS NOT NULL AS has_token FROM autopost_ai.stores ORDER BY name,id')
+            data=[{'channel':'prom','id':r['id'],'name':r['name'],'active':bool(r['is_active'] and r['has_token']),'state':('Токен збережено, перевірте доступ' if r['has_token'] else 'Потрібен API-токен')} for r in cur.fetchall()]
+            cur.execute('SELECT a.id,a.name,a.active,a.status,c.expires_at FROM public.olx_accounts a LEFT JOIN autopost_ai.olx_connections c ON c.account_id=a.id ORDER BY a.name,a.id')
+            data.extend({'channel':'olx','id':r['id'],'name':r['name'],'active':r['active'],'state':('Потрібне оновлення OAuth' if r['status']=='connected' and r['expires_at'] and r['expires_at']<=datetime.now(timezone.utc) else ('Повторно авторизуйте OLX' if r['status']=='reauth_required' else r['status']))} for r in cur.fetchall())
+        for cfg in rz_configs():
+            data.append({'channel':'rozetka','id':cfg['id'],'name':'ROZETKA '+str(cfg['slot']), 'active':cfg['ready'],'state':'Потрібна перевірка API' if cfg['ready'] else 'Потрібні дані API'})
+        try:
+            with closing(factory()) as conn,conn.cursor() as cur:
+                cur.execute('SELECT EXISTS(SELECT 1 FROM autopost_ai.kasta_api_credentials WHERE id=1)')
+                kasta_ready=bool(cur.fetchone()[0])
+        except Exception: kasta_ready=False
+        data.extend([{'channel':'epicentr','id':1,'name':'Епіцентр','active':bool(ordertools.epic_token()),'state':'API налаштовано' if ordertools.epic_token() else 'Потрібен API-токен'},
+                     {'channel':'kasta','id':1,'name':'Kasta','active':kasta_ready,'state':'Токен збережено' if kasta_ready else 'Потрібен API-токен'}])
+        return data
+
+
+    accounts_cache={'at':-1000000,'rows':[]}
+    accounts_lock=Lock()
+    def cached_accounts(force=False):
+        with accounts_lock:
+            if not force and time.monotonic()-accounts_cache['at']<15:
+                return accounts_cache['rows']
+            rows=read_accounts()
+            accounts_cache.update(at=time.monotonic(),rows=rows)
+            return rows
+
     @bp.get('/crm/api/accounts')
     def accounts():
         try:
-            with closing(factory()) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
-                cur.execute('SELECT id,name,is_active,connection_status,prom_api_token IS NOT NULL AS has_token FROM autopost_ai.stores ORDER BY name,id')
-                data=[{'channel':'prom','id':r['id'],'name':r['name'],'active':bool(r['is_active'] and r['has_token']),'state':('Токен збережено, перевірте доступ' if r['has_token'] else 'Потрібен API-токен')} for r in cur.fetchall()]
-                cur.execute('SELECT a.id,a.name,a.active,a.status,c.expires_at FROM public.olx_accounts a LEFT JOIN autopost_ai.olx_connections c ON c.account_id=a.id ORDER BY a.name,a.id')
-                data.extend({'channel':'olx','id':r['id'],'name':r['name'],'active':r['active'],'state':('Потрібне оновлення OAuth' if r['status']=='connected' and r['expires_at'] and r['expires_at']<=datetime.now(timezone.utc) else ('Повторно авторизуйте OLX' if r['status']=='reauth_required' else r['status']))} for r in cur.fetchall())
-            for cfg in rz_configs():
-                data.append({'channel':'rozetka','id':cfg['id'],'name':'ROZETKA '+str(cfg['slot']), 'active':cfg['ready'],'state':'Потрібна перевірка API' if cfg['ready'] else 'Потрібні дані API'})
-            try:
-                with closing(factory()) as conn,conn.cursor() as cur:
-                    cur.execute('SELECT EXISTS(SELECT 1 FROM autopost_ai.kasta_api_credentials WHERE id=1)')
-                    kasta_ready=bool(cur.fetchone()[0])
-            except Exception: kasta_ready=False
-            data.extend([{'channel':'epicentr','id':1,'name':'Епіцентр','active':bool(ordertools.epic_token()),'state':'API налаштовано' if ordertools.epic_token() else 'Потрібен API-токен'},
-                         {'channel':'kasta','id':1,'name':'Kasta','active':kasta_ready,'state':'Токен збережено' if kasta_ready else 'Потрібен API-токен'}])
-            return jsonify(accounts=data,csrf=session.setdefault('csrf',secrets.token_hex(32)))
+            return jsonify(accounts=cached_accounts(True),csrf=session.setdefault('csrf',secrets.token_hex(32)))
         except Exception:
             return jsonify(error='Не вдалося прочитати підключення AutoPost'),502
 
@@ -312,24 +326,21 @@ def register(app, factory):
         app.logger.info('CRM check %s account=%s orders=%s chats=%s',channel,account,orders['ok'],chats['ok'])
         return jsonify(orders=orders,chats=chats,checked_at=datetime.now(timezone.utc).isoformat())
 
-    @bp.get('/crm/api/<channel>/<int:account>/orders')
-    @api_guard
-    def orders(channel,account):
+    def read_orders(channel,account,cursor=''):
         if channel=='prom':
             token=prom_token(factory,account)
             params={'limit':LIMIT}
-            cursor=request.args.get('cursor','')
             if re.fullmatch(r'[1-9][0-9]{0,17}',cursor):params['last_id']=cursor
             raw=prom_orders_read(token,params)
             rows=checked_list(raw,'orders')
             next_cursor=str(rows[-1].get('id')) if len(rows)>=LIMIT and rows else None
         elif channel=='rozetka':
-            page=max(1,min(1000,request.args.get('cursor',1,type=int)))
+            page=max(1,min(1000,int(cursor) if str(cursor).isdigit() else 1))
             raw=rz_client(account).api('/orders/search?'+urlencode({'page':page,'expand':'purchases,delivery,user,status_data,payment_method_id,status_payment','sort':'-id'}))
             rows=checked_list(raw,'orders','items')
             next_cursor=str(page+1) if rows else None
         elif channel in ('epicentr','kasta'):
-            rows,next_cursor=ordertools.marketplace_orders(channel,factory,request.args.get('cursor',''))
+            rows,next_cursor=ordertools.marketplace_orders(channel,factory,cursor)
         else:
             # The existing integration has records of OLX orders created through the prior
             # sales agent; native OLX delivery order API is not assumed to be available.
@@ -338,10 +349,15 @@ def register(app, factory):
                     FROM autopost_ai.marketplace_sales_orders WHERE channel='olx' AND account_id=%s
                     ORDER BY updated_at DESC LIMIT 100""",(account,))
                 rows=cur.fetchall()
-            return jsonify(orders=[{'id':txt(r['id']),'status':txt(r['status']),'date':txt(r['created_at']),
+            return dict(orders=[{'id':txt(r['id']),'status':txt(r['status']),'date':txt(r['created_at']),
                 'client':'','amount':None,'items':[],'comment':'SalesDrive №'+txt(r['crm_order_id']) if r['crm_order_id'] else ''} for r in rows],
                 next=None, limitation='OLX: показано замовлення, які були оформлені агентом AutoPost. Нативні замовлення OLX Доставка ще не підключені.')
-        return jsonify(orders=[v for row in rows if (v:=normalize_order(row))],next=next_cursor)
+        return dict(orders=[v for row in rows if (v:=normalize_order(row))],next=next_cursor)
+
+    @bp.get('/crm/api/<channel>/<int:account>/orders')
+    @api_guard
+    def orders(channel,account):
+        return jsonify(read_orders(channel,account,request.args.get('cursor','')))
 
     @bp.get('/crm/api/<channel>/<int:account>/order/<ident>')
     @api_guard
@@ -395,14 +411,13 @@ def register(app, factory):
             options=ordertools.rz_options(raw,api)
         order=normalize_order(raw)
         if not order or order['id']!=ident:raise ValueError('Order mismatch')
+        invalidate_snapshot(channel,account,'orders')
         return jsonify(order=order,options=options,confirmed=True)
 
-    @bp.get('/crm/api/<channel>/<int:account>/threads')
-    @api_guard
-    def threads(channel,account):
-        if channel in ('epicentr','kasta'):return jsonify(threads=[],limitation='API клієнтських чатів цього майданчика не підтверджено. Переписки доступні в кабінеті продавця.')
+    def read_threads(channel,account):
+        if channel in ('epicentr','kasta'):return dict(threads=[],limitation='API клієнтських чатів цього майданчика не підтверджено. Переписки доступні в кабінеті продавця.')
         if channel=='prom':
-            return jsonify(threads=prom_rooms(prom_token(factory,account)))
+            return dict(threads=prom_rooms(prom_token(factory,account)))
         if channel=='olx':
             api=olx_client(factory,account)
             raw=api.api('/threads?limit=50&offset=0')
@@ -412,7 +427,7 @@ def register(app, factory):
                 try:ident=str(UUID(row['uuid']))
                 except (ValueError,KeyError,TypeError,AttributeError):continue
                 out.append({'id':ident,'label':txt(row.get('advert_title')) or 'Оголошення №'+txt(row.get('advert_id')),'preview':'','date':txt(row.get('updated_at') or row.get('created_at')),'unread':row.get('unread_count')})
-            return jsonify(threads=out)
+            return dict(threads=out)
         api=rz_client(account)
         out=[]
         for kind in ('items','orders'):
@@ -420,7 +435,82 @@ def register(app, factory):
                 if not row.get('id'):continue
                 last=(row.get('messages') or [{}])[-1]
                 out.append({'id':str(row['id']),'label':txt(row.get('item_name') or row.get('name')) or ('Замовлення №'+txt(row.get('order_id')) if row.get('order_id') else 'Діалог №'+str(row['id'])),'preview':txt(last.get('body')),'date':txt(row.get('updated') or last.get('created')),'unread':row.get('unread_count')})
-        return jsonify(threads=list({r['id']:r for r in out}.values()))
+        return dict(threads=list({r['id']:r for r in out}.values()))
+
+    @bp.get('/crm/api/<channel>/<int:account>/threads')
+    @api_guard
+    def threads(channel,account):
+        return jsonify(read_threads(channel,account))
+
+    # One shared, bounded pool per Gunicorn worker. Reads only; never send or
+    # change orders automatically. Customer payloads remain in process memory.
+    snapshots={}
+    snapshot_lock=Lock()
+    snapshot_pools={'orders':ThreadPoolExecutor(max_workers=3,thread_name_prefix='crm-orders'),
+                    'chats':ThreadPoolExecutor(max_workers=2,thread_name_prefix='crm-chats')}
+    FRESH_SECONDS={'orders':60,'chats':45}
+    RETAIN_SECONDS=600
+
+    def invalidate_snapshot(channel,account,view):
+        with snapshot_lock:
+            snapshots.pop((channel,account,view),None)
+
+    def refresh_snapshot(k,entry):
+        channel,account,view=k
+        try:
+            data=read_orders(channel,account) if view=='orders' else read_threads(channel,account)
+            error=None
+        except Exception as exc:
+            data=None
+            error,code=connection_error(exc)
+            app.logger.warning('CRM background %s account=%s %s HTTP=%s',channel,account,view,code)
+        with snapshot_lock:
+            if snapshots.get(k) is not entry:
+                return
+            entry.update(pending=False,error=error,attempted=time.monotonic())
+            if data is not None:
+                entry.update(data=data,at=time.monotonic(),updated_at=datetime.now(timezone.utc).isoformat())
+
+    @bp.get('/crm/api/snapshot')
+    def snapshot():
+        view=request.args.get('view','orders')
+        if view not in FRESH_SECONDS:
+            return jsonify(error='Неприпустимий розділ'),400
+        force=request.args.get('refresh')=='1'
+        poll=request.args.get('poll')=='1'
+        try:
+            accounts=cached_accounts(force)
+        except Exception:
+            return jsonify(error='Не вдалося прочитати підключення AutoPost'),502
+        only=request.args.get('store','')
+        active=[a for a in accounts if a['active']]
+        allowed={(a['channel'],a['id']) for a in active}
+        clock=time.monotonic()
+        result=[]
+        with snapshot_lock:
+            # Drop inactive accounts immediately; expire private data after 10 min.
+            for k,e in list(snapshots.items()):
+                if k[:2] not in allowed or (not e.get('pending') and clock-e.get('attempted',0)>RETAIN_SECONDS):
+                    snapshots.pop(k,None)
+            for a in active:
+                if only and only!=f"{a['channel']}:{a['id']}":
+                    continue
+                k=(a['channel'],a['id'],view)
+                e=snapshots.setdefault(k,{'pending':False,'attempted':-1000000})
+                age=clock-e.get('at',-1000000)
+                if age>RETAIN_SECONDS:
+                    e.pop('data',None)
+                    e.pop('updated_at',None)
+                wait=clock-e.get('attempted',0)
+                due=(age>=FRESH_SECONDS[view] or force)
+                backoff=60 if e.get('error') else 10
+                if due and not e['pending'] and wait>=backoff and (not poll or e['attempted']==-1000000):
+                    e.update(pending=True,attempted=clock)
+                    snapshot_pools[view].submit(refresh_snapshot,k,e)
+                result.append({'channel':a['channel'],'id':a['id'],'data':e.get('data'),'pending':e['pending'],
+                               'error':e.get('error'),'updated_at':e.get('updated_at'),'stale':age>=FRESH_SECONDS[view]})
+        return jsonify(accounts=accounts,csrf=session.setdefault('csrf',secrets.token_hex(32)),stores=result,
+                       pending=any(r['pending'] for r in result))
 
     @bp.get('/crm/api/<channel>/<int:account>/messages/<ident>')
     @api_guard
@@ -447,6 +537,8 @@ def register(app, factory):
             api=rz_client(account)
             room=rz_room(api,ident)
             api.send({'id':ident,'receiver':int(room['user_id'])},message)
+        invalidate_snapshot(channel,account,'chats')
         return jsonify(sent=True)
 
     app.register_blueprint(bp)
+

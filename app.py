@@ -97,7 +97,10 @@ def protect_application():
 def security_headers(response):
     response.headers['X-Content-Type-Options'] = 'nosniff'
     response.headers['X-Frame-Options'] = 'DENY'
-    if request.endpoint not in ('prom_combined_cover', 'prom_supplier_cover') or response.status_code != 200:
+    if (request.endpoint == 'crm_workspace.assets' and request.path in ('/crm/assets/app.js', '/crm/assets/style.css')
+            and request.args.get('v') == '20270101b' and response.status_code == 200):
+        response.headers['Cache-Control'] = 'private, max-age=86400, immutable'
+    elif request.endpoint not in ('prom_combined_cover', 'prom_supplier_cover') or response.status_code != 200:
         response.headers['Cache-Control'] = 'no-store'
     response.headers['Referrer-Policy'] = 'no-referrer'
     return response
