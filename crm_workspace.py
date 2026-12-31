@@ -1,0 +1,258 @@
+"""Separate CRM workspace using existing AutoPost credentials. No sales automation."""
+from contextlib import closing
+from datetime import datetime, timezone
+from decimal import Decimal, InvalidOperation
+from functools import wraps
+from pathlib import Path
+import os
+import re
+import secrets
+from urllib.parse import urlencode
+from uuid import UUID
+
+from flask import Blueprint, abort, jsonify, request, send_from_directory, session
+from psycopg2.extras import RealDictCursor
+import prom_store_api as prom
+import prom_sales_agent as prom_chat
+import olx_auth
+from marketplace_sales_api import OLX, rozetka_account
+
+bp = Blueprint('crm_workspace', __name__)
+ASSETS = Path(__file__).resolve().parent / 'crm_ui'
+LIMIT = 50
+
+def checked_list(data, *keys):
+    if isinstance(data, list):
+        return data
+    if isinstance(data, dict):
+        for key in keys:
+            if isinstance(data.get(key), list):
+                return data[key]
+    raise ValueError('Unexpected marketplace response')
+
+def txt(value, maximum=300):
+    if value is None or isinstance(value, (dict,list)):
+        return ''
+    return str(value)[:maximum]
+
+def amount(value):
+    try:
+        s = str(value).replace(' ', '').replace('\u00a0', '').replace('грн', '').replace('₴','').replace(',', '.').strip()
+        p = Decimal(s)
+        if p.is_finite() and 0 <= p <= Decimal('999999999'):
+            return str(p.quantize(Decimal('.01')))
+    except (InvalidOperation, ValueError):
+        pass
+    return None
+
+def normalize_order(row):
+    if not isinstance(row, dict) or not txt(row.get('id') or row.get('order_id')):
+        return None
+    buyer = row.get('user') or row.get('buyer') or row.get('client') or {}
+    if not isinstance(buyer, dict):
+        buyer = {}
+    delivery = row.get('delivery_provider_data') or row.get('delivery') or {}
+    if not isinstance(delivery, dict):
+        delivery = {}
+    status = row.get('status_name') or row.get('status_title') or row.get('status') or row.get('status_id')
+    if isinstance(status,dict):
+        status = status.get('name') or status.get('title') or status.get('id')
+    items = row.get('products') or row.get('purchases') or row.get('items') or []
+    if isinstance(items, dict):
+        items = list(items.values())
+    products = []
+    for p in items if isinstance(items,list) else []:
+        if not isinstance(p, dict) or p.get('deleted') is True or p.get('is_deleted') is True:
+            continue
+        item = p.get('item') or p.get('product') or {}
+        if not isinstance(item, dict): item = {}
+        products.append({'name':txt(p.get('name') or p.get('name_ua') or p.get('title') or item.get('name') or item.get('name_ua') or item.get('title')), 'sku':txt(p.get('sku') or p.get('article') or item.get('article') or item.get('sku')), 'quantity':txt(p.get('quantity') or p.get('count')), 'price':amount(p.get('price'))})
+    client = ' '.join(filter(None, [txt(row.get('client_first_name') or buyer.get('first_name') or buyer.get('name')),txt(row.get('client_last_name') or buyer.get('last_name') or buyer.get('surname'))])).strip()
+    return {'id':txt(row.get('id') or row.get('order_id'),80), 'date':txt(row.get('date_created') or row.get('created') or row.get('created_at') or row.get('date'),80),
+            'status':txt(status,100), 'amount':amount(row.get('full_price') or row.get('total_price') or row.get('amount') or row.get('cost')),
+            'client':client or txt(row.get('client_name')), 'phone':txt(row.get('phone') or row.get('client_phone') or buyer.get('phone'),100),
+            'delivery':txt(row.get('delivery_address') or delivery.get('address') or delivery.get('city')), 'ttn':txt(row.get('declaration_number') or row.get('ttn') or row.get('tracking_number') or delivery.get('declaration_number') or delivery.get('ttn') or delivery.get('tracking_number')),
+            'items':products[:100], 'comment':txt(row.get('client_notes') or row.get('comment') or row.get('notes'),1500)}
+
+def normalize_prom_room(r):
+    ident = txt(r.get('ident'), 200)
+    if not re.fullmatch(r'[a-zA-Z0-9_-]{1,200}',ident): return None
+    last = r.get('last_message') or {}
+    if not isinstance(last,dict): last = {}
+    return {'id':ident,'label':txt(r.get('name') or r.get('title') or r.get('client_name') or r.get('interlocutor_name')) or 'Діалог '+ident[-8:],
+            'preview':txt(last.get('body') or r.get('last_message_body'),500),
+            'date':txt(last.get('date_sent') or r.get('updated_at') or r.get('date_updated'),80),
+            'unread':r.get('unread_count') if type(r.get('unread_count')) is int else None}
+
+def messages_prom(token, ident):
+    p=urlencode({'room_ident':ident,'limit':50,'sort':'desc','project':'promua'})
+    rows=checked_list(prom_chat.chat(token,'messages_history?'+p),'messages')
+    return [{'id':txt(r.get('id')),'date':txt(r.get('date_sent')),'outgoing':r.get('is_sender') is True,'text':txt(r.get('body'),5000)} for r in sorted((x for x in rows if isinstance(x,dict)), key=lambda x: x.get('id') if type(x.get('id')) is int else 0)]
+
+def olx_client(factory, account):
+    olx_auth.refresh_pending(factory,chat_account_ids=[account])
+    _,_,_,cipher=olx_auth.configuration()
+    with closing(factory()) as conn,conn.cursor() as cur:
+        cur.execute("""SELECT c.external_user_id,c.encrypted_tokens FROM public.olx_accounts a
+            JOIN autopost_ai.olx_connections c ON c.account_id=a.id WHERE a.id=%s AND a.active IS TRUE
+            AND a.status='connected' AND c.expires_at>now()""",(account,))
+        row=cur.fetchone()
+    if not row: raise ValueError('OLX account needs authorization')
+    return OLX(factory,account,olx_auth.unseal(cipher,row[1],account,row[0])['access_token'])
+
+def prom_token(factory, account):
+    with closing(factory()) as conn,conn.cursor() as cur:
+        cur.execute('SELECT prom_api_token FROM autopost_ai.stores WHERE id=%s AND is_active IS TRUE',(account,))
+        row=cur.fetchone()
+    if not row: raise ValueError('Store inactive')
+    return prom.token_for(row[0])
+
+def shop_id():
+    v=os.getenv('ROZETKA_SALES_SHOP_ID','')
+    return int(v) if re.fullmatch(r'[1-9][0-9]{0,17}',v) else 0
+
+def check_room(channel, value):
+    if channel=='olx':return str(UUID(value))
+    if channel=='prom' and re.fullmatch(r'[a-zA-Z0-9_-]{1,200}',value):return value
+    if channel=='rozetka' and re.fullmatch(r'[1-9][0-9]{0,17}',value):return value
+    raise ValueError('Invalid room')
+
+def rz_threads(api, kind, page=1):
+    raw=api.api('/messages/search?'+urlencode({'msgType':kind,'sort':'-updated','expand':'messages','page':page}))
+    return checked_list(raw,'chats')
+
+def rz_room(api, ident):
+    # Only use an authenticated, seller-owned chat returned by the marketplace.
+    for kind in ('items','orders'):
+        for page in range(1,6):
+            rows=rz_threads(api,kind,page)
+            for r in rows:
+                if str(r.get('id'))==ident and r.get('user_id'):
+                    return r
+            if not rows:break
+    raise ValueError('Chat not found in recent pages')
+
+def register(app, factory):
+    @bp.get('/crm')
+    @bp.get('/crm/')
+    def workspace():
+        session.setdefault('csrf',secrets.token_hex(32))
+        return send_from_directory(ASSETS,'index.html')
+
+    @bp.get('/crm/assets/<path:name>')
+    def assets(name):
+        return send_from_directory(ASSETS,name)
+
+    @bp.get('/crm/manifest.webmanifest')
+    def manifest():
+        return send_from_directory(ASSETS,'manifest.webmanifest',mimetype='application/manifest+json')
+
+    @bp.get('/crm/api/accounts')
+    def accounts():
+        try:
+            with closing(factory()) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute('SELECT id,name,is_active,connection_status FROM autopost_ai.stores ORDER BY name,id')
+                data=[{'channel':'prom','id':r['id'],'name':r['name'],'active':r['is_active'],'state':r['connection_status'] or 'Перевірка потрібна'} for r in cur.fetchall()]
+                cur.execute('SELECT id,name,active,status FROM public.olx_accounts ORDER BY name,id')
+                data.extend({'channel':'olx','id':r['id'],'name':r['name'],'active':r['active'],'state':r['status']} for r in cur.fetchall())
+            sid=shop_id()
+            data.append({'channel':'rozetka','id':sid,'name':'ROZETKA','active':bool(sid and (os.getenv('ROZETKA_SALES_API_TOKEN') or (os.getenv('ROZETKA_SALES_USERNAME') and os.getenv('ROZETKA_SALES_PASSWORD')))), 'state':'Налаштування API' if not sid else 'Перевірка потрібна'})
+            return jsonify(accounts=data,csrf=session.setdefault('csrf',secrets.token_hex(32)))
+        except Exception:
+            return jsonify(error='Не вдалося прочитати підключення AutoPost'),502
+
+    def api_guard(f):
+        @wraps(f)
+        def wrapped(channel,account,*args,**kwargs):
+            if channel not in ('prom','olx','rozetka') or account<=0:return jsonify(error='Неприпустимий магазин'),400
+            if channel=='rozetka' and account!=shop_id():return jsonify(error='ROZETKA не налаштовано'),400
+            try:return f(channel,account,*args,**kwargs)
+            except Exception as e:
+                # Never expose upstream bodies, tokens, or customer data in errors/logs.
+                app.logger.warning('CRM %s %s: %s',channel,f.__name__,type(e).__name__)
+                return jsonify(error='Не вдалося отримати підтверджену відповідь. Перевірте права API або повторіть пізніше.'),502
+        return wrapped
+
+    @bp.get('/crm/api/<channel>/<int:account>/orders')
+    @api_guard
+    def orders(channel,account):
+        if channel=='prom':
+            token=prom_token(factory,account)
+            params={'limit':LIMIT}
+            cursor=request.args.get('cursor','')
+            if re.fullmatch(r'[1-9][0-9]{0,17}',cursor):params['last_id']=cursor
+            raw=prom.call(token,'/orders/list?'+urlencode(params))
+            rows=checked_list(raw,'orders')
+            next_cursor=str(rows[-1].get('id')) if len(rows)>=LIMIT and rows else None
+        elif channel=='rozetka':
+            page=max(1,min(1000,request.args.get('cursor',1,type=int)))
+            raw=rozetka_account().api('/orders/search?'+urlencode({'page':page,'expand':'purchases,delivery,user'}))
+            rows=checked_list(raw,'orders','items')
+            next_cursor=str(page+1) if rows else None
+        else:
+            # The existing integration has records of OLX orders created through the prior
+            # sales agent; native OLX delivery order API is not assumed to be available.
+            with closing(factory()) as conn,conn.cursor(cursor_factory=RealDictCursor) as cur:
+                cur.execute("""SELECT external_id AS id,status,updated_at AS created_at,crm_order_id
+                    FROM autopost_ai.marketplace_sales_orders WHERE channel='olx' AND account_id=%s
+                    ORDER BY updated_at DESC LIMIT 100""",(account,))
+                rows=cur.fetchall()
+            return jsonify(orders=[{'id':txt(r['id']),'status':txt(r['status']),'date':txt(r['created_at']),
+                'client':'','amount':None,'items':[],'comment':'SalesDrive №'+txt(r['crm_order_id']) if r['crm_order_id'] else ''} for r in rows],
+                next=None, limitation='OLX: показано замовлення, які були оформлені агентом AutoPost. Нативні замовлення OLX Доставка ще не підключені.')
+        return jsonify(orders=[v for row in rows if (v:=normalize_order(row))],next=next_cursor)
+
+    @bp.get('/crm/api/<channel>/<int:account>/threads')
+    @api_guard
+    def threads(channel,account):
+        if channel=='prom':
+            raw=prom_chat.chat(prom_token(factory,account),'rooms?limit=50&sort=desc&project=promua')
+            rows=checked_list(raw,'rooms')
+            return jsonify(threads=[v for r in rows if isinstance(r,dict) and (v:=normalize_prom_room(r))])
+        if channel=='olx':
+            api=olx_client(factory,account)
+            raw=api.api('/threads?limit=50&offset=0')
+            rows=checked_list(raw)
+            out=[]
+            for row in rows:
+                try:ident=str(UUID(row['uuid']))
+                except (ValueError,KeyError,TypeError,AttributeError):continue
+                out.append({'id':ident,'label':txt(row.get('advert_title')) or 'Оголошення №'+txt(row.get('advert_id')),'preview':'','date':txt(row.get('updated_at') or row.get('created_at')),'unread':row.get('unread_count')})
+            return jsonify(threads=out)
+        api=rozetka_account()
+        out=[]
+        for kind in ('items','orders'):
+            for row in rz_threads(api,kind):
+                if not row.get('id'):continue
+                last=(row.get('messages') or [{}])[-1]
+                out.append({'id':str(row['id']),'label':txt(row.get('item_name') or row.get('name')) or ('Замовлення №'+txt(row.get('order_id')) if row.get('order_id') else 'Діалог №'+str(row['id'])),'preview':txt(last.get('body')),'date':txt(row.get('updated') or last.get('created')),'unread':row.get('unread_count')})
+        return jsonify(threads=list({r['id']:r for r in out}.values()))
+
+    @bp.get('/crm/api/<channel>/<int:account>/messages/<ident>')
+    @api_guard
+    def messages(channel,account,ident):
+        ident=check_room(channel,ident)
+        if channel=='prom':return jsonify(messages=messages_prom(prom_token(factory,account),ident))
+        if channel=='olx':
+            hist=olx_client(factory,account).history({'id':ident})
+        else:
+            api=rozetka_account()
+            hist=api.history(rz_room(api,ident))
+        return jsonify(messages=[{'id':m['key'],'date':m['at'].isoformat(),'text':txt(m['body'],5000),'outgoing':not m['customer']} for m in sorted(hist,key=lambda m:(m['at'],m['seq']))])
+
+    @bp.post('/crm/api/<channel>/<int:account>/messages/<ident>')
+    @api_guard
+    def send(channel,account,ident):
+        ident=check_room(channel,ident)
+        message=request.form.get('message','').strip()
+        if not message or len(message)>1400:return jsonify(error='Введіть текст до 1400 символів'),400
+        # Existing global Basic authentication + CSRF middleware applies to every endpoint.
+        if channel=='prom':prom_chat.send(prom_token(factory,account),ident,message)
+        elif channel=='olx':olx_client(factory,account).send({'id':ident},message)
+        else:
+            api=rozetka_account()
+            room=rz_room(api,ident)
+            api.send({'id':ident,'receiver':int(room['user_id'])},message)
+        return jsonify(sent=True)
+
+    app.register_blueprint(bp)

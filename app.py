@@ -15,6 +15,7 @@ import psycopg2
 import ai_import
 import ai_usage
 import operations
+import crm_workspace
 import olx_auth
 import olx_screenshots
 import telegram_posts
@@ -1546,6 +1547,7 @@ telegram_olx.register(app, lambda: get_db(), analyze_product_images, save_ai_pro
 store_removal.register(app, lambda: get_db())
 operations.register(app, lambda: get_db())
 olx_auth.register(app, lambda: get_db())
+crm_workspace.register(app, lambda: get_db())
 
 
 if __name__ == '__main__':
