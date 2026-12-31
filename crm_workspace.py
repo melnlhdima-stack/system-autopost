@@ -13,6 +13,7 @@ from uuid import UUID
 from flask import Blueprint, abort, jsonify, request, send_from_directory, session
 from psycopg2.extras import RealDictCursor
 import prom_store_api as prom
+import crm_order_tools as ordertools
 import prom_sales_agent as prom_chat
 import olx_auth
 from marketplace_sales_api import OLX, rozetka_account
@@ -68,11 +69,13 @@ def normalize_order(row):
         if not isinstance(item, dict): item = {}
         products.append({'name':txt(p.get('name') or p.get('name_ua') or p.get('title') or item.get('name') or item.get('name_ua') or item.get('title')), 'sku':txt(p.get('sku') or p.get('article') or item.get('article') or item.get('sku')), 'quantity':txt(p.get('quantity') or p.get('count')), 'price':amount(p.get('price'))})
     client = ' '.join(filter(None, [txt(row.get('client_first_name') or buyer.get('first_name') or buyer.get('name')),txt(row.get('client_last_name') or buyer.get('last_name') or buyer.get('surname'))])).strip()
-    return {'id':txt(row.get('id') or row.get('order_id'),80), 'date':txt(row.get('date_created') or row.get('created') or row.get('created_at') or row.get('date'),80),
+    out = {'id':txt(row.get('id') or row.get('order_id'),80), 'date':txt(row.get('date_created') or row.get('created') or row.get('created_at') or row.get('date'),80),
             'status':txt(status,100), 'amount':amount(row.get('full_price') or row.get('total_price') or row.get('amount') or row.get('cost')),
             'client':client or txt(row.get('client_name')), 'phone':txt(row.get('phone') or row.get('client_phone') or buyer.get('phone'),100),
             'delivery':txt(row.get('delivery_address') or delivery.get('address') or delivery.get('city')), 'ttn':txt(row.get('declaration_number') or row.get('ttn') or row.get('tracking_number') or delivery.get('declaration_number') or delivery.get('ttn') or delivery.get('tracking_number')),
             'items':products[:100], 'comment':txt(row.get('client_notes') or row.get('comment') or row.get('notes'),1500)}
+
+    return ordertools.enrich(row,out,txt,amount)
 
 def normalize_prom_room(r):
     ident = txt(r.get('ident'), 200)
@@ -157,6 +160,13 @@ def register(app, factory):
                 data.extend({'channel':'olx','id':r['id'],'name':r['name'],'active':r['active'],'state':r['status']} for r in cur.fetchall())
             sid=shop_id()
             data.append({'channel':'rozetka','id':sid,'name':'ROZETKA','active':bool(sid and (os.getenv('ROZETKA_SALES_API_TOKEN') or (os.getenv('ROZETKA_SALES_USERNAME') and os.getenv('ROZETKA_SALES_PASSWORD')))), 'state':'Налаштування API' if not sid else 'Перевірка потрібна'})
+            try:
+                with closing(factory()) as conn,conn.cursor() as cur:
+                    cur.execute('SELECT EXISTS(SELECT 1 FROM autopost_ai.kasta_api_credentials WHERE id=1)')
+                    kasta_ready=bool(cur.fetchone()[0])
+            except Exception: kasta_ready=False
+            data.extend([{'channel':'epicentr','id':1,'name':'Епіцентр','active':bool(ordertools.epic_token()),'state':'API налаштовано' if ordertools.epic_token() else 'Потрібен API-токен'},
+                         {'channel':'kasta','id':1,'name':'Kasta','active':kasta_ready,'state':'Токен збережено' if kasta_ready else 'Потрібен API-токен'}])
             return jsonify(accounts=data,csrf=session.setdefault('csrf',secrets.token_hex(32)))
         except Exception:
             return jsonify(error='Не вдалося прочитати підключення AutoPost'),502
@@ -164,7 +174,8 @@ def register(app, factory):
     def api_guard(f):
         @wraps(f)
         def wrapped(channel,account,*args,**kwargs):
-            if channel not in ('prom','olx','rozetka') or account<=0:return jsonify(error='Неприпустимий магазин'),400
+            if channel not in ('prom','olx','rozetka','epicentr','kasta') or account<=0:return jsonify(error='Неприпустимий магазин'),400
+            if channel in ('epicentr','kasta') and account!=1:return jsonify(error='Неприпустимий магазин'),400
             if channel=='rozetka' and account!=shop_id():return jsonify(error='ROZETKA не налаштовано'),400
             try:return f(channel,account,*args,**kwargs)
             except Exception as e:
@@ -186,9 +197,11 @@ def register(app, factory):
             next_cursor=str(rows[-1].get('id')) if len(rows)>=LIMIT and rows else None
         elif channel=='rozetka':
             page=max(1,min(1000,request.args.get('cursor',1,type=int)))
-            raw=rozetka_account().api('/orders/search?'+urlencode({'page':page,'expand':'purchases,delivery,user'}))
+            raw=rozetka_account().api('/orders/search?'+urlencode({'page':page,'expand':'purchases,delivery,user,status_data,payment_method_id,status_payment','sort':'-id'}))
             rows=checked_list(raw,'orders','items')
             next_cursor=str(page+1) if rows else None
+        elif channel in ('epicentr','kasta'):
+            rows,next_cursor=ordertools.marketplace_orders(channel,factory,request.args.get('cursor',''))
         else:
             # The existing integration has records of OLX orders created through the prior
             # sales agent; native OLX delivery order API is not assumed to be available.
@@ -202,9 +215,64 @@ def register(app, factory):
                 next=None, limitation='OLX: показано замовлення, які були оформлені агентом AutoPost. Нативні замовлення OLX Доставка ще не підключені.')
         return jsonify(orders=[v for row in rows if (v:=normalize_order(row))],next=next_cursor)
 
+    @bp.get('/crm/api/<channel>/<int:account>/order/<ident>')
+    @api_guard
+    def order_detail(channel,account,ident):
+        if channel in ('prom','rozetka'):
+            if not re.fullmatch(r'[1-9][0-9]{0,17}',ident):return jsonify(error='Неприпустимий номер'),400
+            if channel=='prom':
+                raw=prom.call(prom_token(factory,account),'/orders/'+ident).get('order')
+                options=ordertools.PROM_OPTIONS
+            else:
+                api=rozetka_account()
+                raw=ordertools.rz_detail(api,ident)
+                options=ordertools.rz_options(raw,api)
+        elif channel=='epicentr':
+            ident=str(UUID(ident))
+            raw=ordertools.remote_json('https://merchant-api.epicentrm.com.ua','/v7/oms/orders/'+ident,ordertools.epic_token())
+            options=[]
+        else:return jsonify(error='Деталі доступні зі списку замовлень'),400
+        order=normalize_order(raw)
+        if not order or order['id']!=ident:raise ValueError('Order mismatch')
+        return jsonify(order=order,options=options)
+
+    @bp.post('/crm/api/<channel>/<int:account>/order/<ident>/status')
+    @api_guard
+    def set_order_status(channel,account,ident):
+        if channel not in ('prom','rozetka') or not re.fullmatch(r'[1-9][0-9]{0,17}',ident):return jsonify(error='Зміна статусу недоступна'),400
+        target=request.form.get('status','');expected=request.form.get('expected','')
+        reason=request.form.get('reason','');comment=request.form.get('comment','').strip()[:500]
+        if not expected:return jsonify(error='Оновіть деталі замовлення'),409
+        if channel=='prom':
+            token=prom_token(factory,account)
+            raw=prom.call(token,'/orders/'+ident).get('order')
+            if not isinstance(raw,dict) or str(raw.get('id'))!=ident or str(raw.get('status'))!=expected:return jsonify(error='Статус вже змінився. Оновіть замовлення.'),409
+            if target not in {x['value'] for x in ordertools.PROM_OPTIONS}:return jsonify(error='Неприпустимий статус'),400
+            if raw.get('status') in ('delivered','canceled','cancelled'):return jsonify(error='Замовлення вже має кінцевий статус'),409
+            body={'status':target,'ids':[int(ident)]}
+            if target=='canceled':
+                if reason not in ordertools.PROM_REASONS or (reason=='another' and not comment):return jsonify(error='Вкажіть справжню причину скасування'),400
+                body['cancellation_reason']=reason
+                if comment:body['cancellation_text']=comment
+            result=prom.call(token,'/orders/set_status',body)
+            if not isinstance(result,dict) or ident not in [str(x) for x in result.get('processed_ids',[])]:raise ValueError('Status not confirmed')
+            raw=prom.call(token,'/orders/'+ident).get('order')
+            if str(raw.get('status')).replace('cancelled','canceled')!=target:raise ValueError('Status not confirmed by readback')
+            options=ordertools.PROM_OPTIONS
+        else:
+            api=rozetka_account()
+            current=ordertools.rz_detail(api,ident)
+            if str(current.get('id'))!=ident or str(current.get('status'))!=expected:return jsonify(error='Статус вже змінився. Оновіть замовлення.'),409
+            raw=ordertools.rz_status(api,ident,target,comment,request.form.get('ttn','').strip()[:40],request.form.get('duplicate','').strip())
+            options=ordertools.rz_options(raw,api)
+        order=normalize_order(raw)
+        if not order or order['id']!=ident:raise ValueError('Order mismatch')
+        return jsonify(order=order,options=options,confirmed=True)
+
     @bp.get('/crm/api/<channel>/<int:account>/threads')
     @api_guard
     def threads(channel,account):
+        if channel in ('epicentr','kasta'):return jsonify(threads=[],limitation='API клієнтських чатів цього майданчика не підтверджено. Переписки доступні в кабінеті продавця.')
         if channel=='prom':
             raw=prom_chat.chat(prom_token(factory,account),'rooms?limit=50&sort=desc&project=promua')
             rows=checked_list(raw,'rooms')
