@@ -85,3 +85,12 @@ main{padding:31px 32px 42px;min-width:0;max-width:1800px;width:100%;margin:0 aut
 }
 
 [hidden]{display:none!important}
+
+.register-controls{padding:14px 18px;border-bottom:1px solid var(--line);display:flex;flex-direction:column;gap:12px}
+.order-tabs{display:flex;gap:7px;overflow-x:auto;padding-bottom:4px;scrollbar-width:thin}
+.order-tabs button{white-space:nowrap;display:flex;align-items:center;gap:6px;padding:9px 12px;font-size:13px;color:#53617a}
+.order-tabs button b{font-size:11px;background:#edf0f6;border-radius:7px;padding:3px 6px}
+.order-tabs button.selected{background:#5547d8;color:white;border-color:#5547d8}.order-tabs button.selected b{background:#ffffff26;color:white}
+.date-controls{display:flex;gap:10px;flex-wrap:wrap;align-items:end}.date-controls label{display:flex;gap:6px;align-items:center;font-size:12px;color:#53617a}.date-controls input{min-height:40px;border:1px solid var(--line);border-radius:9px;padding:6px 8px;background:#fff}
+.push-settings{padding:16px;max-width:500px}.push-actions{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}.push-actions button{min-height:44px}
+@media(max-width:560px){aside nav{grid-template-columns:repeat(4,minmax(0,1fr));gap:3px}aside nav .nav{font-size:10px;padding:6px 2px}.register-controls{padding:10px}.date-controls input{font-size:16px;max-width:132px}.order-tabs button{min-height:44px}.header-actions{flex-wrap:wrap}}

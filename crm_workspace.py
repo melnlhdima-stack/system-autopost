@@ -21,6 +21,7 @@ from flask import Blueprint, abort, jsonify, request, send_from_directory, sessi
 from psycopg2.extras import RealDictCursor
 import prom_store_api as prom
 import crm_order_tools as ordertools
+import crm_notifications
 import prom_sales_agent as prom_chat
 import olx_auth
 from marketplace_sales_api import OLX, Rozetka, rozetka_account
@@ -579,5 +580,6 @@ def register(app, factory):
         invalidate_snapshot(channel,account,'chats')
         return jsonify(sent=True)
 
+    crm_notifications.register(bp,app,factory,cached_accounts,read_orders)
     app.register_blueprint(bp)
 

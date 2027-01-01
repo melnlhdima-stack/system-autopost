@@ -8,3 +8,16 @@ self.addEventListener('fetch', event => {
     event.respondWith(fetch(event.request));
   }
 });
+
+
+self.addEventListener('push',event=>{
+  let data={};try{data=event.data?.json()||{}}catch{}
+  event.waitUntil(self.registration.showNotification(data.title||'System CRM',{body:data.body||'Нове замовлення',icon:'/crm/assets/icon-192.png',tag:data.tag||'crm-order',data:{url:'/crm/'}}));
+});
+self.addEventListener('notificationclick',event=>{
+  event.notification.close();
+  event.waitUntil(clients.matchAll({type:'window',includeUncontrolled:true}).then(async list=>{
+    for(const c of list){if(new URL(c.url).origin===self.location.origin&&new URL(c.url).pathname.startsWith('/crm/')){await c.focus();return c.navigate('/crm/');}}
+    return clients.openWindow('/crm/');
+  }));
+});
