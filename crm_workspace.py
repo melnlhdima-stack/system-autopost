@@ -126,15 +126,31 @@ def normalize_prom_room(r, names=None):
             'date':txt(last.get('date_sent') or r.get('date_sent') or r.get('updated_at') or r.get('date_updated'),80),
             'unread':r.get('unread_count') if type(r.get('unread_count')) is int else None}
 
-def prom_rooms(token):
+def prom_rooms(token, pending_names=None):
+    """Return the inbox immediately; resolve missing customer names separately."""
     raw = prom_chat.chat(token,'rooms?limit=20&sort=desc&project=promua')
     rows = [r for r in checked_list(raw,'rooms') if isinstance(r,dict)]
     ids = list(dict.fromkeys(txt(r.get('buyer_client_id'),32) for r in rows if r.get('buyer_client_id')))[:20]
-    names = {}
-    if ids:
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            names = dict(zip(ids, pool.map(lambda cid: prom_client_name(token,cid), ids)))
-    return [v for r in rows if (v:=normalize_prom_room(r,names))]
+    names, missing = {}, set()
+    digest, now = sha256(token.encode()).digest(), time.monotonic()
+    with _client_name_lock:
+        for cid in ids:
+            if not re.fullmatch(r'[1-9][0-9]{0,18}',cid):continue
+            cached=_client_name_cache.get((digest,cid))
+            if cached and cached[0]>now:names[cid]=cached[1]
+            else:missing.add(cid)
+    out=[]
+    targets={}
+    for r in rows:
+        v=normalize_prom_room(r,names)
+        if not v:continue
+        out.append(v)
+        cid=txt(r.get('buyer_client_id'),32)
+        if not v['name_known'] and cid in missing:
+            targets.setdefault(cid,[]).append(v['id'])
+    if pending_names is not None and targets:
+        pending_names.append((token,targets))
+    return out
 
 def messages_prom(token, ident):
     p=urlencode({'room_ident':ident,'limit':50,'sort':'desc','project':'promua'})
@@ -414,10 +430,10 @@ def register(app, factory):
         invalidate_snapshot(channel,account,'orders')
         return jsonify(order=order,options=options,confirmed=True)
 
-    def read_threads(channel,account):
+    def read_threads(channel,account,pending_names=None):
         if channel in ('epicentr','kasta'):return dict(threads=[],limitation='API клієнтських чатів цього майданчика не підтверджено. Переписки доступні в кабінеті продавця.')
         if channel=='prom':
-            return dict(threads=prom_rooms(prom_token(factory,account)))
+            return dict(threads=prom_rooms(prom_token(factory,account),pending_names))
         if channel=='olx':
             api=olx_client(factory,account)
             raw=api.api('/threads?limit=50&offset=0')
@@ -447,7 +463,8 @@ def register(app, factory):
     snapshots={}
     snapshot_lock=Lock()
     snapshot_pools={'orders':ThreadPoolExecutor(max_workers=3,thread_name_prefix='crm-orders'),
-                    'chats':ThreadPoolExecutor(max_workers=2,thread_name_prefix='crm-chats')}
+                    'chats':ThreadPoolExecutor(max_workers=3,thread_name_prefix='crm-chats')}
+    name_pool=ThreadPoolExecutor(max_workers=4,thread_name_prefix='crm-names')
     FRESH_SECONDS={'orders':60,'chats':45}
     RETAIN_SECONDS=600
 
@@ -455,10 +472,29 @@ def register(app, factory):
         with snapshot_lock:
             snapshots.pop((channel,account,view),None)
 
+    def enrich_snapshot_names(k,entry,token,targets):
+        try:
+            for cid,idents in targets.items():
+                with snapshot_lock:
+                    if snapshots.get(k) is not entry:return
+                try:name=prom_client_name(token,cid)
+                except Exception:continue
+                if not name:continue
+                with snapshot_lock:
+                    if snapshots.get(k) is not entry:return
+                    data=entry.get('data') or {}
+                    rows=data.get('threads',[])
+                    entry['data']={**data,'threads':[dict(r,label=name,name_known=True) if r['id'] in idents and not r.get('name_known') else r for r in rows]}
+                    entry['updated_at']=datetime.now(timezone.utc).isoformat()
+        finally:
+            with snapshot_lock:
+                if snapshots.get(k) is entry:entry['enriching']=False
+
     def refresh_snapshot(k,entry):
         channel,account,view=k
+        pending_names=[]
         try:
-            data=read_orders(channel,account) if view=='orders' else read_threads(channel,account)
+            data=read_orders(channel,account) if view=='orders' else read_threads(channel,account,pending_names)
             error=None
         except Exception as exc:
             data=None
@@ -469,7 +505,10 @@ def register(app, factory):
                 return
             entry.update(pending=False,error=error,attempted=time.monotonic())
             if data is not None:
-                entry.update(data=data,at=time.monotonic(),updated_at=datetime.now(timezone.utc).isoformat())
+                entry.update(data=data,at=time.monotonic(),updated_at=datetime.now(timezone.utc).isoformat(),enriching=bool(pending_names))
+                if pending_names:
+                    token,targets=pending_names[0]
+                    name_pool.submit(enrich_snapshot_names,k,entry,token,targets)
 
     @bp.get('/crm/api/snapshot')
     def snapshot():
@@ -504,13 +543,13 @@ def register(app, factory):
                 wait=clock-e.get('attempted',0)
                 due=(age>=FRESH_SECONDS[view] or force)
                 backoff=60 if e.get('error') else 10
-                if due and not e['pending'] and wait>=backoff and (not poll or e['attempted']==-1000000):
+                if due and not e['pending'] and not e.get('enriching') and wait>=backoff and (not poll or e['attempted']==-1000000):
                     e.update(pending=True,attempted=clock)
                     snapshot_pools[view].submit(refresh_snapshot,k,e)
                 result.append({'channel':a['channel'],'id':a['id'],'data':e.get('data'),'pending':e['pending'],
-                               'error':e.get('error'),'updated_at':e.get('updated_at'),'stale':age>=FRESH_SECONDS[view]})
+                               'enriching':bool(e.get('enriching')),'error':e.get('error'),'updated_at':e.get('updated_at'),'stale':age>=FRESH_SECONDS[view]})
         return jsonify(accounts=accounts,csrf=session.setdefault('csrf',secrets.token_hex(32)),stores=result,
-                       pending=any(r['pending'] for r in result))
+                       pending=any(r['pending'] for r in result),enriching=any(r['enriching'] for r in result))
 
     @bp.get('/crm/api/<channel>/<int:account>/messages/<ident>')
     @api_guard

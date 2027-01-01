@@ -114,13 +114,14 @@ async function load(force=false,continuation=false){
    const d=await api('/crm/api/snapshot?'+q,{signal:controller.signal});
    if(run!==state.request||state.view!==v)return;
    applySnapshot(d,v);
-   if(d.pending&&document.visibilityState==='visible')state.poll=setTimeout(()=>load(false,true),1600);
+   if((d.pending||d.enriching)&&document.visibilityState==='visible')state.poll=setTimeout(()=>load(false,true),d.pending?900:2200);
  }catch(e){
    if(e.name==='AbortError'||run!==state.request)return;
    state.loading=false;render();note('Не вдалося оновити дані. Попередні записи залишено.');
  }
 }
 const histories=new Map();
+let historyController=null;
 function paintHistory(row,messages,quiet=false){
  const buyer=[...messages].reverse().find(m=>!m.outgoing&&m.sender_name);
  if(!row.name_known&&buyer){row.label=buyer.sender_name;row.name_known=true;state.rows.chats=state.rows.chats.map(t=>t.uid===row.uid?{...t,label:row.label,name_known:true}:t);$('conversationTitle').textContent=row.label;$('conversationAvatar').textContent=initials(row.label);render()}
@@ -129,25 +130,30 @@ function paintHistory(row,messages,quiet=false){
  if(!quiet||nearBottom)el.scrollTop=el.scrollHeight;else el.scrollTop=oldTop;
  $('reply').hidden=false;
 }
-async function readChat(row,quiet=false){
+async function readChat(row,quiet=false,force=false){
  if(quiet&&state.chatLoading)return;
+ const cached=histories.get(row.uid);
+ if(!force&&cached&&Date.now()-cached.at<15000)return;
+ historyController?.abort();const controller=new AbortController();historyController=controller;
  const seq=++state.chatRequest;state.chatLoading=true;
  try{
-   const d=await api(endpoint(row.account,'messages/'+encodeURIComponent(row.id)));
+   const d=await api(endpoint(row.account,'messages/'+encodeURIComponent(row.id)),{signal:controller.signal});
    if(seq!==state.chatRequest||state.selected?.uid!==row.uid)return;
    const signature=JSON.stringify(d.messages),previous=histories.get(row.uid);
-   histories.delete(row.uid);histories.set(row.uid,{messages:d.messages,signature});
-   while(histories.size>12)histories.delete(histories.keys().next().value);
+   histories.delete(row.uid);histories.set(row.uid,{messages:d.messages,signature,at:Date.now()});
+   while(histories.size>40)histories.delete(histories.keys().next().value);
    if(!quiet||previous?.signature!==signature)paintHistory(row,d.messages,quiet);
- }catch(e){if(seq===state.chatRequest&&!histories.has(row.uid))$('messages').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
+ }catch(e){if(e.name==='AbortError')return;if(seq===state.chatRequest&&!histories.has(row.uid))$('messages').innerHTML='<div class="empty">'+esc(e.message)+'</div>'}
  finally{if(seq===state.chatRequest)state.chatLoading=false}
 }
-async function openChat(row){
+async function openChat(row,force=false){
+ historyController?.abort();state.chatRequest++;state.chatLoading=false;
  state.selected=row;$('chats').classList.add('chat-open');$('conversationAvatar').textContent=row.name_known?initials(row.label):'↔';
  $('conversationTitle').textContent=row.label;$('conversationStore').textContent=labels[row.account.channel]+' · '+row.account.name;
  const old=histories.get(row.uid);
- if(old)paintHistory(row,old.messages);else {$('reply').hidden=true;$('messages').innerHTML='<div class="empty">Завантажуємо історію…</div>'}
- render();await readChat(row);
+ if(old&&Date.now()-old.at>300000)histories.delete(row.uid);
+ if(old&&histories.has(row.uid))paintHistory(row,old.messages);else {$('reply').hidden=true;$('messages').innerHTML=(row.preview?'<div class="bubble">'+esc(row.preview)+'<small>Останнє повідомлення зі списку · '+esc(date(row.date))+'</small></div>':'')+'<div class="empty">Завантажуємо історію…</div>'}
+ render();await readChat(row,false,force);
 }
 const photoHTML=(p,cls='')=>p?.image&&/^https:\/\//i.test(p.image)?'<img class="product-photo '+cls+'" src="'+esc(p.image)+'" alt="'+esc(p.name||'Фото товару')+'" loading="lazy" decoding="async" referrerpolicy="no-referrer">':'<span class="product-photo photo-empty '+cls+'">Фото<br>немає</span>';
 function productSummary(x){const p=x.items?.[0];return '<div class="product-cell">'+photoHTML(p)+'<div><b>'+esc(p?.name||p?.sku||'—')+'</b><small>'+esc(p?.sku||'')+(x.items?.length>1?' · +'+(x.items.length-1)+' поз.':'')+'</small></div></div>'}
@@ -168,7 +174,7 @@ function detailMarkup(x,options=[],statusMessage=''){
  const seq=detailSeq;try{const d=await api(endpoint(x.account,'order/'+encodeURIComponent(x.id)+'/status'),{method:'POST',body:new URLSearchParams({csrf:state.csrf,status:opt.value,expected:x.status_code||'',reason:$('cancelReason').value,comment:$('statusComment').value,ttn:$('statusTTN').value,duplicate:$('duplicateId').value})});if(d.confirmed!==true)throw Error('Не підтверджено');state.seen.orders[key(x.account)]=null;const updated={...x,...d.order};state.rows.orders=state.rows.orders.map(r=>r.uid===x.uid?updated:r);refreshStatus();render();if(seq===detailSeq&&$('details').open)detailMarkup(updated,d.options||[],'Статус підтверджено маркетплейсом.');}catch(e){if(seq===detailSeq&&$('statusFeedback'))$('statusFeedback').textContent='Не підтверджено. Оновіть замовлення перед повтором. '+e.message}finally{detailBusy=false;b.disabled=false}};
 }
 async function orderDetail(x){const seq=++detailSeq;detailMarkup(x,[],['prom','rozetka','epicentr'].includes(x.account.channel)?'Завантаження повних деталей…':'Дані зі списку замовлень');$('details').showModal();if(!['prom','rozetka','epicentr'].includes(x.account.channel))return;try{const d=await api(endpoint(x.account,'order/'+encodeURIComponent(x.id)));if(seq!==detailSeq||!$('details').open)return;const updated={...x,...d.order};state.rows.orders=state.rows.orders.map(r=>r.uid===x.uid?updated:r);render();detailMarkup(updated,d.options||[])}catch(e){if(seq===detailSeq&&$('details').open)detailMarkup(x,[],'Не вдалося отримати повні деталі: '+e.message)}}
-document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{state.request++;clearTimeout(state.poll);state.snapshotController?.abort();state.loading=false;state.view=b.dataset.view;document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n===b));$('search').value='';note('');render();if(state.view==='stores'){renderStores()}else load(false)});
+document.querySelectorAll('.nav').forEach(b=>b.onclick=()=>{state.request++;clearTimeout(state.poll);state.snapshotController?.abort();state.loading=false;state.view=b.dataset.view;if(state.view!=='chats'){historyController?.abort();state.chatRequest++;state.chatLoading=false}document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active',n===b));$('search').value='';note('');render();if(state.view==='stores'){renderStores()}else load(false)});
 let searchTimer;
 $('storeFilter').onchange=()=>{state.visible[state.view]=40;render();if(state.view!=='stores')load(false)};
 $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>{state.visible[state.view]=40;render()},120)};
@@ -179,8 +185,8 @@ $('analyticsToggle').onclick=()=>{const open=$('analytics').classList.toggle('mo
 $('orderRows').onclick=e=>{const t=e.target.closest('[data-key]');if(t){const x=state.rows.orders.find(x=>x.uid===t.dataset.key);if(x)orderDetail(x)}};$('orderRows').onkeydown=e=>{if(e.key==='Enter')e.target.click()};
 $('pagination').onclick=async e=>{const b=e.target.closest('[data-more]');if(!b)return;const a=state.accounts.find(a=>key(a)===b.dataset.more);if(!a)return;b.disabled=true;await loadStore(a,'orders',state.request,state.next[key(a)]);b.disabled=false};
 $('chatList').onclick=e=>{const b=e.target.closest('[data-chat]');const x=b&&state.rows.chats.find(x=>x.uid===b.dataset.chat);if(x&&!state.sending){$('messageText').value='';openChat(x)}};
-$('reply').onsubmit=async e=>{e.preventDefault();const row=state.selected,body=$('messageText').value.trim();if(!row||!body||state.sending)return;if(!confirm('Надіслати це повідомлення в чат '+row.account.name+'?'))return;state.sending=true;const button=$('reply').querySelector('button');button.disabled=true;try{const d=await api(endpoint(row.account,'messages/'+encodeURIComponent(row.id)),{method:'POST',body:new URLSearchParams({csrf:state.csrf,message:body})});if(d.sent!==true)throw Error('Надсилання не підтверджено');$('messageText').value='';await openChat(row);note('Повідомлення надіслано.')}catch(e){note('Надсилання не підтверджено. Перевірте чат перед повтором. '+e.message)}finally{state.sending=false;button.disabled=false}};
-$('chatBack').onclick=()=>{$('chats').classList.remove('chat-open')};
+$('reply').onsubmit=async e=>{e.preventDefault();const row=state.selected,body=$('messageText').value.trim();if(!row||!body||state.sending)return;if(!confirm('Надіслати це повідомлення в чат '+row.account.name+'?'))return;state.sending=true;const button=$('reply').querySelector('button');button.disabled=true;try{const d=await api(endpoint(row.account,'messages/'+encodeURIComponent(row.id)),{method:'POST',body:new URLSearchParams({csrf:state.csrf,message:body})});if(d.sent!==true)throw Error('Надсилання не підтверджено');$('messageText').value='';await openChat(row,true);note('Повідомлення надіслано.')}catch(e){note('Надсилання не підтверджено. Перевірте чат перед повтором. '+e.message)}finally{state.sending=false;button.disabled=false}};
+$('chatBack').onclick=()=>{historyController?.abort();state.chatRequest++;state.chatLoading=false;$('chats').classList.remove('chat-open')};
 let deferred;const appleMobile=/iPhone|iPad|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);if(appleMobile&&!navigator.standalone&&!matchMedia('(display-mode: standalone)').matches)$('install').hidden=false;
 window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();deferred=e;$('install').hidden=false});$('install').onclick=async()=>{if(deferred){await deferred.prompt();deferred=null;$('install').hidden=true}else if(appleMobile){alert('У Safari натисніть «Поділитися» → «На початковий екран» → «Додати».')}};
 if('serviceWorker' in navigator)navigator.serviceWorker.register('/crm/sw.js',{scope:'/crm/'}).catch(()=>{});
